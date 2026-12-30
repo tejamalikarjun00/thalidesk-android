@@ -1,0 +1,682 @@
+package com.example.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.ai.PlaceholderAiRepository
+import com.example.data.local.AnnaDatabase
+import com.example.data.local.CustomerNotificationEntity
+import com.example.data.local.DishRatingEntity
+import com.example.data.local.MenuChangeLogEntity
+import com.example.data.local.MenuItemEntity
+import com.example.data.local.OrderEntity
+import com.example.data.local.OwnerSubscriptionAlertEntity
+import com.example.data.local.RestaurantConfigEntity
+import com.example.data.local.SubscriptionPaymentLogEntity
+import com.example.data.model.CartEntry
+import com.example.data.model.MenuCategory
+import com.example.data.model.MonthlyMenuLockState
+import com.example.data.model.OrderStatus
+import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentStatus
+import com.example.data.model.SubscriptionPlan
+import com.example.data.model.SubscriptionStateSummary
+import com.example.data.model.UserRole
+import com.example.data.model.computeSubscriptionState
+import com.example.data.repository.AnnaRepository
+import com.example.data.repository.MonthlyMenuResult
+import com.example.data.util.NotificationHelper
+import com.example.data.util.SecurityValidators
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlin.random.Random
+
+data class BannerMessage(
+    val id: Long = System.nanoTime(),
+    val title: String,
+    val body: String,
+    val isAlert: Boolean = false,
+    val ownerOnly: Boolean = false,
+)
+
+data class AnnaUiState(
+    val currentRole: UserRole? = null, // null = Welcome / Role Switcher Hub
+    val activeTableNumber: Int? = null, // null until customer scans QR
+    val selectedCategory: MenuCategory = MenuCategory.ALL,
+    val cart: Map<Int, Int> = emptyMap(),
+    val ownerOtpSentCode: String? = null,
+    val ownerOtpVerified: Boolean = false,
+    val ownerAuthenticated: Boolean = false,
+    val banner: BannerMessage? = null,
+    val statusToast: String? = null,
+    val isAiPlaceholderMode: Boolean = true,
+    val aiNoticeText: String = "",
+    val requestNotificationPermissionTrigger: Int = 0,
+    val lastReadyOrderCode: String? = null,
+    val scannerMode: ScannerMode? = null,
+    val ratingTargetOrder: OrderEntity? = null,
+)
+
+enum class ScannerMode {
+    ORDER_TABLE,
+    RATE_FOOD,
+}
+
+data class AnnaDashboardSnapshot(
+    val config: RestaurantConfigEntity? = null,
+    val menuItems: List<MenuItemEntity> = emptyList(),
+    val orders: List<OrderEntity> = emptyList(),
+    val ratings: List<DishRatingEntity> = emptyList(),
+    val notifications: List<CustomerNotificationEntity> = emptyList(),
+    val menuLogs: List<MenuChangeLogEntity> = emptyList(),
+    val ownerSubscriptionAlerts: List<OwnerSubscriptionAlertEntity> = emptyList(),
+    val subscriptionPayments: List<SubscriptionPaymentLogEntity> = emptyList(),
+) {
+    val subscriptionState: SubscriptionStateSummary
+        get() = computeSubscriptionState(
+            planRaw = config?.subscriptionPlan,
+            expiryMillis = config?.subscriptionExpiryMillis ?: (System.currentTimeMillis() + 4L * 24L * 60L * 60L * 1000L),
+        )
+
+    val unreadOwnerSubscriptionAlerts: Int
+        get() = ownerSubscriptionAlerts.count { !it.readFlag }
+    val spotlightDish: MenuItemEntity?
+        get() = menuItems.filter { it.ratingCount > 0 }.maxByOrNull { it.averageRating * 10 + it.ratingCount * 0.05 }
+            ?: menuItems.firstOrNull()
+
+    val pendingBillerOrders: List<OrderEntity>
+        get() = orders.filter {
+            it.paymentStatus == PaymentStatus.PENDING_VERIFICATION.name &&
+                it.orderStatus == OrderStatus.AWAITING_BILLER.name
+        }
+
+    val highRiskOrdersCount: Int
+        get() = orders.count { it.fraudRiskScore >= 50 }
+
+    val chefQueueOrders: List<OrderEntity>
+        get() = orders.filter {
+            it.orderStatus == OrderStatus.SENT_TO_CHEF.name ||
+                it.orderStatus == OrderStatus.COOKING.name
+        }
+
+    val unacknowledgedChefAlerts: Int
+        get() = orders.count {
+            it.orderStatus == OrderStatus.SENT_TO_CHEF.name && !it.chefAlertAcknowledged
+        }
+
+    val readyOrders: List<OrderEntity>
+        get() = orders.filter { it.orderStatus == OrderStatus.READY.name }
+
+    val unreadCustomerNotifications: Int
+        get() = notifications.count { !it.readFlag }
+
+    val verifiedRevenueToday: Double
+        get() = orders.filter { it.paymentStatus == PaymentStatus.VERIFIED.name }.sumOf { it.totalAmount }
+
+    val monthlyLockState: MonthlyMenuLockState
+        get() = SecurityValidators.computeMonthlyMenuLockState(
+            lastMenuChangeMonth = config?.lastMenuChangeMonth.orEmpty(),
+            lastMenuChangeAction = config?.lastMenuChangeAction.orEmpty(),
+        )
+}
+
+class AnnaViewModel(application: Application) : AndroidViewModel(application) {
+    private val dao = AnnaDatabase.getInstance(application).annaDao()
+    private val aiRepository = PlaceholderAiRepository()
+    private val repository = AnnaRepository(dao, aiRepository)
+
+    private val _uiState = MutableStateFlow(
+        AnnaUiState(
+            isAiPlaceholderMode = !aiRepository.isLiveAiConnected,
+            aiNoticeText = aiRepository.noticeText,
+        )
+    )
+    val uiState: StateFlow<AnnaUiState> = _uiState.asStateFlow()
+
+    val dataState: StateFlow<AnnaDashboardSnapshot> = combine(
+        repository.configFlow,
+        repository.menuItemsFlow,
+        repository.ordersFlow,
+        repository.ratingsFlow,
+        repository.notificationsFlow,
+    ) { config, menu, orders, ratings, notifs ->
+        AnnaDashboardSnapshot(
+            config = config,
+            menuItems = menu,
+            orders = orders,
+            ratings = ratings,
+            notifications = notifs,
+        )
+    }.combine(repository.menuChangeLogsFlow) { snapshot, logs ->
+        snapshot.copy(menuLogs = logs)
+    }.combine(repository.ownerSubscriptionAlertsFlow) { snapshot, subAlerts ->
+        snapshot.copy(ownerSubscriptionAlerts = subAlerts)
+    }.combine(repository.subscriptionPaymentsFlow) { snapshot, subPayments ->
+        snapshot.copy(subscriptionPayments = subPayments)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = AnnaDashboardSnapshot(),
+    )
+
+    init {
+        viewModelScope.launch {
+            repository.ensureSeeded()
+            NotificationHelper.ensureChannel(getApplication())
+        }
+    }
+
+    fun selectRole(role: UserRole?) {
+        _uiState.update { it.copy(currentRole = role, scannerMode = null, ratingTargetOrder = null) }
+    }
+
+    fun openScanner(mode: ScannerMode) {
+        _uiState.update { it.copy(scannerMode = mode) }
+    }
+
+    fun closeScanner() {
+        _uiState.update { it.copy(scannerMode = null) }
+    }
+
+    fun scanTableQr(tableNumber: Int) {
+        val currentMode = _uiState.value.scannerMode ?: ScannerMode.ORDER_TABLE
+        if (currentMode == ScannerMode.ORDER_TABLE) {
+            _uiState.update {
+                it.copy(
+                    activeTableNumber = tableNumber,
+                    scannerMode = null,
+                    currentRole = UserRole.CUSTOMER,
+                    statusToast = "Connected to Table $tableNumber QR menu",
+                )
+            }
+        } else {
+            val matchOrder = dataState.value.orders.firstOrNull {
+                it.tableNumber == tableNumber &&
+                    (it.orderStatus == OrderStatus.READY.name || it.orderStatus == OrderStatus.SERVED.name)
+            } ?: dataState.value.orders.firstOrNull { it.tableNumber == tableNumber }
+                ?: dataState.value.orders.firstOrNull()
+            _uiState.update {
+                it.copy(
+                    activeTableNumber = tableNumber,
+                    scannerMode = null,
+                    ratingTargetOrder = matchOrder,
+                    statusToast = "Table $tableNumber verified — rate your dish!",
+                )
+            }
+        }
+    }
+
+    fun dismissRatingSheet() {
+        _uiState.update { it.copy(ratingTargetOrder = null) }
+    }
+
+    fun openRatingForOrder(order: OrderEntity) {
+        _uiState.update { it.copy(ratingTargetOrder = order, activeTableNumber = order.tableNumber) }
+    }
+
+    fun selectCategory(category: MenuCategory) {
+        _uiState.update { it.copy(selectedCategory = category) }
+    }
+
+    fun incrementCart(itemId: Int) {
+        _uiState.update { state ->
+            val current = state.cart[itemId] ?: 0
+            state.copy(cart = state.cart + (itemId to (current + 1)))
+        }
+    }
+
+    fun decrementCart(itemId: Int) {
+        _uiState.update { state ->
+            val current = state.cart[itemId] ?: 0
+            val next = if (current <= 1) state.cart - itemId else state.cart + (itemId to (current - 1))
+            state.copy(cart = next)
+        }
+    }
+
+    fun clearCart() {
+        _uiState.update { it.copy(cart = emptyMap()) }
+    }
+
+    fun buildCartEntries(): List<CartEntry> {
+        val items = dataState.value.menuItems.associateBy { it.id }
+        return _uiState.value.cart.mapNotNull { (id, qty) ->
+            val item = items[id] ?: return@mapNotNull null
+            CartEntry(
+                menuItemId = item.id,
+                name = item.name,
+                unitPrice = item.priceRupees,
+                veg = item.veg,
+                imageKey = item.imageKey,
+                quantity = qty,
+            )
+        }
+    }
+
+    fun placeOrder(
+        customerName: String,
+        paymentMethod: PaymentMethod,
+        utrReference: String,
+        claimedAmount: Double,
+    ) {
+        val table = _uiState.value.activeTableNumber ?: 1
+        val entries = buildCartEntries()
+        if (entries.isEmpty()) {
+            showToast("Add at least one dish before ordering.")
+            return
+        }
+        val gstRate = dataState.value.config?.gstRatePercent ?: 5.0
+        viewModelScope.launch {
+            val placed = repository.placeCustomerOrder(
+                tableNumber = table,
+                customerName = customerName,
+                cart = entries,
+                paymentMethod = paymentMethod,
+                utrReference = utrReference,
+                claimedAmount = claimedAmount,
+                gstRatePercent = gstRate,
+            )
+            _uiState.update {
+                it.copy(
+                    cart = emptyMap(),
+                    banner = BannerMessage(
+                        title = "Order ${placed.orderCode} Sent to Biller",
+                        body = if (placed.fraudRiskScore >= 50) {
+                            "Payment flagged for manual verification (Risk ${placed.fraudRiskScore}/100)."
+                        } else {
+                            "Awaiting biller confirmation before kitchen dispatch."
+                        },
+                        isAlert = placed.fraudRiskScore >= 50,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun billerConfirm(order: OrderEntity, note: String) {
+        viewModelScope.launch {
+            repository.billerConfirmOrder(order, note)
+            _uiState.update {
+                it.copy(
+                    banner = BannerMessage(
+                        title = "Sent to Chef: Table ${order.tableNumber}",
+                        body = "${order.orderCode} payment verified cleanly. Instant kitchen alert triggered!",
+                        isAlert = false,
+                    )
+                )
+            }
+        }
+    }
+
+    fun billerReject(order: OrderEntity, isPrank: Boolean, note: String) {
+        viewModelScope.launch {
+            repository.billerRejectFakeOrPrank(order, isPrank, note)
+            _uiState.update {
+                it.copy(
+                    banner = BannerMessage(
+                        title = if (isPrank) "Prank Order Blocked" else "Fake Payment Rejected",
+                        body = "${order.orderCode} stopped before reaching the kitchen.",
+                        isAlert = true,
+                    )
+                )
+            }
+        }
+    }
+
+    fun chefStartCooking(order: OrderEntity) {
+        viewModelScope.launch {
+            repository.chefStartCooking(order)
+            showToast("Table ${order.tableNumber} (${order.orderCode}) moved to Cooking.")
+        }
+    }
+
+    fun chefAcknowledge(orderId: Int) {
+        viewModelScope.launch {
+            repository.chefAcknowledgeAlert(orderId)
+        }
+    }
+
+    suspend fun getChefDraftMessage(order: OrderEntity): String {
+        return repository.draftChefReadyMessage(order)
+    }
+
+    fun chefSendReadyNotification(order: OrderEntity, message: String) {
+        viewModelScope.launch {
+            val notif = repository.chefMarkReadyAndNotify(order, message)
+            val posted = NotificationHelper.showOrderReadyNotification(
+                context = getApplication(),
+                notificationId = order.id + 100,
+                title = notif.title,
+                message = notif.message,
+            )
+            _uiState.update {
+                it.copy(
+                    lastReadyOrderCode = order.orderCode,
+                    requestNotificationPermissionTrigger = if (!posted) it.requestNotificationPermissionTrigger + 1 else it.requestNotificationPermissionTrigger,
+                    banner = BannerMessage(
+                        title = "Ready Alert Sent to Table ${order.tableNumber}!",
+                        body = notif.message,
+                        isAlert = false,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun markServed(order: OrderEntity) {
+        viewModelScope.launch {
+            repository.markOrderServed(order)
+            showToast("${order.orderCode} marked as served.")
+        }
+    }
+
+    fun markNotificationsRead() {
+        viewModelScope.launch {
+            repository.markNotificationsRead()
+        }
+    }
+
+    fun submitDishRating(
+        orderId: Int,
+        menuItemId: Int,
+        dishName: String,
+        stars: Int,
+        comment: String,
+    ) {
+        val table = _uiState.value.activeTableNumber ?: 1
+        viewModelScope.launch {
+            repository.submitDishRating(orderId, menuItemId, dishName, table, stars, comment)
+            _uiState.update {
+                it.copy(
+                    ratingTargetOrder = null,
+                    banner = BannerMessage(
+                        title = "Thanks for Rating $dishName!",
+                        body = "Menu Spotlight updated automatically with your $stars-star review.",
+                        isAlert = false,
+                    ),
+                )
+            }
+        }
+    }
+
+    // Owner OTP & Setup Flow
+    fun sendOwnerOtp(mobile: String) {
+        if (!SecurityValidators.isValidMobile(mobile)) {
+            showToast("Enter a valid 10-digit Indian mobile number.")
+            return
+        }
+        val code = Random.nextInt(100000, 999999).toString()
+        _uiState.update {
+            it.copy(
+                ownerOtpSentCode = code,
+                ownerOtpVerified = false,
+                statusToast = "Demo OTP generated: $code (SMS gateway not linked)",
+            )
+        }
+    }
+
+    fun verifyOwnerOtp(enteredOtp: String): Boolean {
+        val expected = _uiState.value.ownerOtpSentCode
+        if (expected != null && enteredOtp.trim() == expected) {
+            _uiState.update {
+                it.copy(
+                    ownerOtpVerified = true,
+                    ownerAuthenticated = true,
+                    statusToast = "Mobile number verified successfully!",
+                )
+            }
+            return true
+        }
+        showToast("Incorrect OTP code. Please check the displayed demo OTP.")
+        return false
+    }
+
+    fun unlockOwnerDemoSession() {
+        _uiState.update {
+            it.copy(
+                ownerAuthenticated = true,
+                ownerOtpVerified = true,
+                statusToast = "Signed in as verified restaurant owner.",
+            )
+        }
+    }
+
+    fun saveOwnerSetup(
+        ownerName: String,
+        ownerMobile: String,
+        restaurantName: String,
+        restaurantAddress: String,
+        totalTables: Int,
+        upiId: String,
+        bankAccountHolder: String,
+        bankName: String,
+        bankAccountNumber: String,
+        bankIfsc: String,
+        fssaiNumber: String,
+        gstNumber: String,
+        gstRatePercent: Double,
+    ) {
+        val cleanOwner = ownerName.trim()
+        val cleanMobile = ownerMobile.trim()
+        val cleanRestaurant = restaurantName.trim()
+        val cleanUpi = upiId.trim()
+        val cleanIfsc = bankIfsc.trim().uppercase()
+        val cleanFssai = fssaiNumber.trim()
+        val cleanGst = gstNumber.trim().uppercase()
+
+        when {
+            cleanOwner.isBlank() || cleanRestaurant.isBlank() -> {
+                showToast("Enter both owner name and restaurant name.")
+                return
+            }
+            !SecurityValidators.isValidMobile(cleanMobile) -> {
+                showToast("Enter a valid 10-digit Indian mobile number.")
+                return
+            }
+            !SecurityValidators.isValidUpi(cleanUpi) -> {
+                showToast("Enter a valid merchant UPI ID (e.g. name@okaxis).")
+                return
+            }
+            !SecurityValidators.isValidIfsc(cleanIfsc) -> {
+                showToast("Enter a valid 11-character bank IFSC code.")
+                return
+            }
+            !SecurityValidators.isValidFssai(cleanFssai) -> {
+                showToast("Enter a valid 14-digit FSSAI licence number.")
+                return
+            }
+            !SecurityValidators.isValidGst(cleanGst) -> {
+                showToast("Enter a valid 15-character GSTIN number.")
+                return
+            }
+        }
+
+        val existing = dataState.value.config
+        val last4 = if (bankAccountNumber.filter { it.isDigit() }.length >= 4) {
+            SecurityValidators.maskAccountNumber(bankAccountNumber)
+        } else {
+            existing?.bankAccountLast4 ?: "4829"
+        }
+
+        val defaultExpiry = System.currentTimeMillis() + 4L * 24L * 60L * 60L * 1000L
+        val updated = RestaurantConfigEntity(
+            id = 1,
+            ownerName = cleanOwner,
+            ownerMobile = cleanMobile,
+            otpVerified = _uiState.value.ownerOtpVerified || existing?.otpVerified == true,
+            restaurantName = cleanRestaurant,
+            restaurantAddress = restaurantAddress.trim(),
+            totalTables = totalTables.coerceIn(1, 100),
+            upiId = cleanUpi,
+            bankAccountHolder = bankAccountHolder.trim(),
+            bankName = bankName.trim(),
+            bankAccountLast4 = last4,
+            bankIfsc = cleanIfsc,
+            fssaiNumber = cleanFssai,
+            fssaiVerified = true,
+            gstNumber = cleanGst,
+            gstRatePercent = gstRatePercent.coerceIn(0.0, 28.0),
+            lastMenuChangeMonth = existing?.lastMenuChangeMonth.orEmpty(),
+            lastMenuChangeAction = existing?.lastMenuChangeAction.orEmpty(),
+            lastMenuChangeTimestamp = existing?.lastMenuChangeTimestamp ?: 0L,
+            setupCompleted = true,
+            subscriptionPlan = existing?.subscriptionPlan ?: SubscriptionPlan.MONTHLY.name,
+            subscriptionStartMillis = existing?.subscriptionStartMillis ?: 0L,
+            subscriptionExpiryMillis = existing?.subscriptionExpiryMillis ?: defaultExpiry,
+            subscriptionAutoRenew = existing?.subscriptionAutoRenew ?: true,
+            lastSubscriptionRef = existing?.lastSubscriptionRef.orEmpty(),
+        )
+        viewModelScope.launch {
+            repository.saveOwnerSetup(updated)
+            _uiState.update {
+                it.copy(
+                    banner = BannerMessage(
+                        title = "Restaurant Profile Secured",
+                        body = "FSSAI, GST (${updated.gstRatePercent}%), UPI & bank details saved locally.",
+                        isAlert = false,
+                    )
+                )
+            }
+        }
+    }
+
+    fun addMenuItemMonthly(
+        name: String,
+        description: String,
+        category: String,
+        priceRupees: Double,
+        veg: Boolean,
+        imageKey: String,
+        spiceLevel: Int,
+        prepMinutes: Int,
+    ) {
+        viewModelScope.launch {
+            when (
+                val result = repository.addMenuItemMonthlyOnce(
+                    name, description, category, priceRupees, veg, imageKey, spiceLevel, prepMinutes
+                )
+            ) {
+                is MonthlyMenuResult.Success -> _uiState.update {
+                    it.copy(banner = BannerMessage(title = "Menu Updated", body = result.message, isAlert = false))
+                }
+                is MonthlyMenuResult.Locked -> _uiState.update {
+                    it.copy(
+                        banner = BannerMessage(
+                            title = "Monthly Limit Reached",
+                            body = "Already used this month (${result.lastAction}). Next window opens ${result.nextWindowDateLabel}.",
+                            isAlert = true,
+                        )
+                    )
+                }
+                is MonthlyMenuResult.Error -> showToast(result.message)
+            }
+        }
+    }
+
+    fun removeMenuItemMonthly(item: MenuItemEntity) {
+        viewModelScope.launch {
+            when (val result = repository.removeMenuItemMonthlyOnce(item)) {
+                is MonthlyMenuResult.Success -> _uiState.update {
+                    it.copy(banner = BannerMessage(title = "Item Removed", body = result.message, isAlert = false))
+                }
+                is MonthlyMenuResult.Locked -> _uiState.update {
+                    it.copy(
+                        banner = BannerMessage(
+                            title = "Monthly Limit Reached",
+                            body = "Already used this month (${result.lastAction}). Next window opens ${result.nextWindowDateLabel}.",
+                            isAlert = true,
+                        )
+                    )
+                }
+                is MonthlyMenuResult.Error -> showToast(result.message)
+            }
+        }
+    }
+
+    fun toggleAvailability(item: MenuItemEntity) {
+        viewModelScope.launch {
+            repository.toggleMenuItemAvailability(item.id, !item.available)
+        }
+    }
+
+    // Owner-only Subscription Management (strictly isolated to OWNER role)
+    fun ownerSubscribeOrRenew(plan: SubscriptionPlan, paymentRef: String, autoRenew: Boolean) {
+        viewModelScope.launch {
+            val alert = repository.ownerSubscribeOrRenew(plan, paymentRef, autoRenew)
+            val posted = if (_uiState.value.currentRole == UserRole.OWNER) {
+                NotificationHelper.showOwnerSubscriptionAlert(
+                    context = getApplication(),
+                    notificationId = 9001,
+                    title = alert.title,
+                    message = alert.message,
+                )
+            } else true
+            _uiState.update {
+                it.copy(
+                    requestNotificationPermissionTrigger = if (!posted) it.requestNotificationPermissionTrigger + 1 else it.requestNotificationPermissionTrigger,
+                    banner = BannerMessage(
+                        title = alert.title,
+                        body = "Owner-only confirmation: ${plan.title} active for ${plan.durationDays} days.",
+                        isAlert = false,
+                        ownerOnly = true,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun ownerToggleAutoRenew(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.ownerToggleAutoRenew(enabled)
+            showToast(if (enabled) "Auto-renewal enabled for owner reminders." else "Auto-renewal turned off.")
+        }
+    }
+
+    fun ownerSimulateSubscriptionAlert(daysLeft: Int) {
+        viewModelScope.launch {
+            val alert = repository.ownerSimulateExpiryAlert(daysLeft)
+            val posted = if (_uiState.value.currentRole == UserRole.OWNER) {
+                NotificationHelper.showOwnerSubscriptionAlert(
+                    context = getApplication(),
+                    notificationId = if (daysLeft <= 0) 9003 else 9002,
+                    title = alert.title,
+                    message = alert.message,
+                )
+            } else true
+            _uiState.update {
+                it.copy(
+                    requestNotificationPermissionTrigger = if (!posted) it.requestNotificationPermissionTrigger + 1 else it.requestNotificationPermissionTrigger,
+                    banner = BannerMessage(
+                        title = alert.title,
+                        body = "Sent strictly to Owner only (hidden from Chef, Biller & Customer).",
+                        isAlert = true,
+                        ownerOnly = true,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun ownerMarkSubscriptionAlertsRead() {
+        viewModelScope.launch {
+            repository.ownerMarkSubscriptionAlertsRead()
+        }
+    }
+
+    fun dismissBanner() {
+        _uiState.update { it.copy(banner = null) }
+    }
+
+    fun consumeToast() {
+        _uiState.update { it.copy(statusToast = null) }
+    }
+
+    private fun showToast(msg: String) {
+        _uiState.update { it.copy(statusToast = msg) }
+    }
+}

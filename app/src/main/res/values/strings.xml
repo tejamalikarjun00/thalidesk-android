@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">ThaliDesk</string>
+    <string name="brand_tagline">Smart Dining &amp; Fraud Shield</string>
+    <string name="ai_placeholder_notice">AI analysis currently shows local sample checks. Enable Firebase AI Logic to connect live Gemini detection.</string>
+    <string name="role_customer">Customer</string>
+    <string name="role_chef">Chef</string>
+    <string name="role_biller">Biller</string>
+    <string name="role_owner">Owner</string>
+    <string name="notif_channel_id">anna_order_ready_channel</string>
+    <string name="notif_channel_name">Order Ready Alerts</string>
+    <string name="notif_channel_desc">Instant notifications when the chef marks your table order ready.</string>
+    <string name="owner_notif_channel_id">anna_owner_subscription_channel</string>
+    <string name="owner_notif_channel_name">Owner Subscription Alerts</string>
+    <string name="owner_notif_channel_desc">Private renewal and expiry reminders sent strictly to the restaurant owner.</string>
+</resources>
