@@ -107,8 +107,8 @@ fun CustomerScreen(
     onBackToHub: () -> Unit,
     onOpenScanner: (ScannerMode) -> Unit,
     onSelectCategory: (MenuCategory) -> Unit,
-    onIncrementCart: (Int) -> Unit,
-    onDecrementCart: (Int) -> Unit,
+    onIncrementCart: (String) -> Unit,
+    onDecrementCart: (String) -> Unit,
     onPlaceOrder: (String, PaymentMethod, String, Double) -> Unit,
     onMarkNotificationsRead: () -> Unit,
     onOpenRatingForOrder: (OrderEntity) -> Unit,
@@ -313,8 +313,8 @@ private fun CustomerMenuTab(
     uiState: AnnaUiState,
     snapshot: AnnaDashboardSnapshot,
     onSelectCategory: (MenuCategory) -> Unit,
-    onIncrementCart: (Int) -> Unit,
-    onDecrementCart: (Int) -> Unit,
+    onIncrementCart: (String) -> Unit,
+    onDecrementCart: (String) -> Unit,
     onOpenRateScanner: () -> Unit,
 ) {
     val spotlightId = snapshot.spotlightDish?.id

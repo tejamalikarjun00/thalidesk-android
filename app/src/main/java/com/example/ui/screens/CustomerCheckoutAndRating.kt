@@ -271,7 +271,7 @@ fun DishRatingDialog(
     order: OrderEntity?,
     menuItems: List<MenuItemEntity>,
     onDismiss: () -> Unit,
-    onSubmitRating: (orderId: Int, menuItemId: Int, dishName: String, stars: Int, comment: String) -> Unit,
+    onSubmitRating: (orderId: String, menuItemId: String, dishName: String, stars: Int, comment: String) -> Unit,
 ) {
     val lineItems = remember(order) { order?.let { decodeLineItems(it.itemsEncoded) }.orEmpty() }
     val selectableDishes = remember(lineItems, menuItems) {
@@ -357,9 +357,9 @@ fun DishRatingDialog(
                     Button(
                         onClick = {
                             val (dishId, dishName) = selectableDishes.getOrElse(selectedDishIdx) {
-                                (menuItems.firstOrNull()?.id ?: 1) to (menuItems.firstOrNull()?.name ?: "Dish")
+                                (menuItems.firstOrNull()?.id.orEmpty()) to (menuItems.firstOrNull()?.name ?: "Dish")
                             }
-                            onSubmitRating(order?.id ?: 0, dishId, dishName, stars, comment)
+                            onSubmitRating(order?.id.orEmpty(), dishId, dishName, stars, comment)
                         },
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = BrassGold),

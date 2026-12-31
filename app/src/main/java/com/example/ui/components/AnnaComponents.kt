@@ -139,11 +139,15 @@ fun AiPlaceholderNotice(
     text: String,
     modifier: Modifier = Modifier,
 ) {
+    val isLive = text.contains("Live Gemini", ignoreCase = true)
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+        color = if (isLive) VerifiedContainer.copy(alpha = 0.72f) else MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+        border = BorderStroke(
+            1.dp,
+            if (isLive) VerifiedEmerald.copy(alpha = 0.35f) else MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f),
+        ),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -152,14 +156,14 @@ fun AiPlaceholderNotice(
         ) {
             Icon(
                 imageVector = Icons.Default.Info,
-                contentDescription = "AI notice",
-                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                contentDescription = "AI status notice",
+                tint = if (isLive) VerifiedEmerald else MaterialTheme.colorScheme.onTertiaryContainer,
                 modifier = Modifier.size(16.dp),
             )
             Text(
                 text = text,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                color = if (isLive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onTertiaryContainer,
             )
         }
     }

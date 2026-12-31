@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PointOfSale
@@ -39,6 +40,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -75,6 +77,7 @@ fun RoleHubScreen(
     aiNoticeText: String,
     onSelectRole: (UserRole) -> Unit,
     onOpenScanner: (ScannerMode) -> Unit,
+    onSignOut: () -> Unit = {},
 ) {
     val config = snapshot.config
     val spotlight = snapshot.spotlightDish
@@ -152,6 +155,16 @@ fun RoleHubScreen(
                                 text = "Smart Table QR, Secure UPI & Fraud Shield",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = Color(0xFFD7EAE0),
+                            )
+                        }
+                        IconButton(
+                            onClick = onSignOut,
+                            modifier = Modifier.testTag("sign_out_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Logout,
+                                contentDescription = "Sign out of Google account",
+                                tint = Color(0xFFFFE599),
                             )
                         }
                     }

@@ -1,0 +1,333 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isStr(v, maxLen) {
+      return v is string && v.size() <= maxLen;
+    }
+
+    function isNonEmptyStr(v, maxLen) {
+      return v is string && v.size() >= 1 && v.size() <= maxLen;
+    }
+
+    function isValidPastOrNowTimestamp(v) {
+      return v is timestamp && v <= request.time;
+    }
+
+    function isValidRestaurantConfig(data, userId) {
+      return data.userId == userId &&
+             isNonEmptyStr(data.ownerName, 120) &&
+             isStr(data.ownerMobile, 20) &&
+             data.otpVerified is bool &&
+             isNonEmptyStr(data.restaurantName, 160) &&
+             isStr(data.restaurantAddress, 400) &&
+             data.totalTables is int && data.totalTables >= 1 && data.totalTables <= 100 &&
+             isStr(data.upiId, 160) &&
+             isStr(data.bankAccountHolder, 160) &&
+             isStr(data.bankName, 120) &&
+             isStr(data.bankAccountLast4, 8) &&
+             isStr(data.bankIfsc, 20) &&
+             isStr(data.fssaiNumber, 24) &&
+             data.fssaiVerified is bool &&
+             isStr(data.gstNumber, 24) &&
+             data.gstRatePercent is number && data.gstRatePercent >= 0 && data.gstRatePercent <= 28 &&
+             isStr(data.lastMenuChangeMonth, 16) &&
+             isStr(data.lastMenuChangeAction, 300) &&
+             data.lastMenuChangeTimestamp is int && data.lastMenuChangeTimestamp >= 0 &&
+             data.setupCompleted is bool &&
+             data.subscriptionPlan in ['MONTHLY', 'THREE_MONTHS'] &&
+             data.subscriptionStartMillis is int && data.subscriptionStartMillis >= 0 &&
+             data.subscriptionExpiryMillis is int && data.subscriptionExpiryMillis >= 0 &&
+             data.subscriptionAutoRenew is bool &&
+             isStr(data.lastSubscriptionRef, 80) &&
+             isValidPastOrNowTimestamp(data.createdAt) &&
+             isValidPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidMenuItem(data, userId) {
+      return data.userId == userId &&
+             isNonEmptyStr(data.name, 120) &&
+             isStr(data.description, 500) &&
+             isNonEmptyStr(data.category, 60) &&
+             data.priceRupees is number && data.priceRupees > 0 && data.priceRupees <= 100000 &&
+             data.veg is bool &&
+             isStr(data.imageKey, 40) &&
+             data.spiceLevel is int && data.spiceLevel >= 1 && data.spiceLevel <= 5 &&
+             data.prepMinutes is int && data.prepMinutes >= 1 && data.prepMinutes <= 240 &&
+             data.ratingSum is number && data.ratingSum >= 0 &&
+             data.ratingCount is int && data.ratingCount >= 0 &&
+             data.available is bool &&
+             isValidPastOrNowTimestamp(data.createdAt) &&
+             isValidPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidOrder(data, userId) {
+      return data.userId == userId &&
+             isNonEmptyStr(data.orderCode, 32) &&
+             data.tableNumber is int && data.tableNumber >= 1 && data.tableNumber <= 200 &&
+             isNonEmptyStr(data.customerName, 120) &&
+             isStr(data.itemsSummary, 1000) &&
+             isStr(data.itemsEncoded, 4000) &&
+             data.subtotal is number && data.subtotal >= 0 &&
+             data.gstAmount is number && data.gstAmount >= 0 &&
+             data.totalAmount is number && data.totalAmount >= 0 &&
+             data.paymentMethod in ['UPI', 'GPAY_UPI', 'PHONEPE_UPI', 'APPLE_PAY_PASS'] &&
+             isStr(data.utrReference, 64) &&
+             data.claimedAmount is number && data.claimedAmount >= 0 &&
+             data.paymentStatus in ['PENDING_VERIFICATION', 'VERIFIED', 'REJECTED_FAKE'] &&
+             data.orderStatus in ['AWAITING_BILLER', 'SENT_TO_CHEF', 'COOKING', 'READY', 'SERVED', 'FLAGGED_PRANK', 'CANCELLED'] &&
+             data.fraudRiskScore is int && data.fraudRiskScore >= 0 && data.fraudRiskScore <= 100 &&
+             isStr(data.fraudFlags, 1500) &&
+             isStr(data.aiAnalysisSummary, 1500) &&
+             isStr(data.chefMessage, 600) &&
+             isStr(data.billerNote, 600) &&
+             data.chefAlertAcknowledged is bool &&
+             data.rated is bool &&
+             isValidPastOrNowTimestamp(data.createdAt) &&
+             isValidPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidDishRating(data, userId) {
+      return data.userId == userId &&
+             isStr(data.orderId, 128) &&
+             isNonEmptyStr(data.menuItemId, 128) &&
+             isNonEmptyStr(data.dishName, 120) &&
+             data.tableNumber is int && data.tableNumber >= 1 && data.tableNumber <= 200 &&
+             data.stars is int && data.stars >= 1 && data.stars <= 5 &&
+             isStr(data.comment, 500) &&
+             isValidPastOrNowTimestamp(data.createdAt);
+    }
+
+    function isValidNotification(data, userId) {
+      return data.userId == userId &&
+             isStr(data.orderId, 128) &&
+             isStr(data.orderCode, 32) &&
+             data.tableNumber is int && data.tableNumber >= 1 && data.tableNumber <= 200 &&
+             isNonEmptyStr(data.title, 160) &&
+             isStr(data.message, 800) &&
+             data.readFlag is bool &&
+             isValidPastOrNowTimestamp(data.createdAt);
+    }
+
+    function isValidMenuLog(data, userId) {
+      return data.userId == userId &&
+             isNonEmptyStr(data.monthKey, 16) &&
+             data.actionType in ['ADDED', 'REMOVED'] &&
+             isNonEmptyStr(data.itemName, 120) &&
+             data.priceRupees is number && data.priceRupees >= 0 &&
+             isStr(data.ownerName, 120) &&
+             isValidPastOrNowTimestamp(data.createdAt);
+    }
+
+    function isValidOwnerAlert(data, userId) {
+      return data.userId == userId &&
+             isNonEmptyStr(data.title, 160) &&
+             isStr(data.message, 1000) &&
+             data.severity in ['INFO', 'WARNING', 'EXPIRED'] &&
+             data.readFlag is bool &&
+             isValidPastOrNowTimestamp(data.createdAt);
+    }
+
+    function isValidSubscriptionPayment(data, userId) {
+      return data.userId == userId &&
+             isNonEmptyStr(data.planName, 80) &&
+             data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 366 &&
+             data.amountRupees is number && data.amountRupees >= 0 &&
+             data.gstRupees is number && data.gstRupees >= 0 &&
+             data.totalRupees is number && data.totalRupees >= 0 &&
+             isNonEmptyStr(data.referenceId, 80) &&
+             isStr(data.ownerName, 120) &&
+             data.periodEndMillis is int && data.periodEndMillis >= 0 &&
+             isValidPastOrNowTimestamp(data.createdAt);
+    }
+
+    match /users/{userId} {
+      match /config/{configId} {
+        allow get: if isOwner(userId) && isValidId(configId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(configId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'ownerName', 'ownerMobile', 'otpVerified', 'restaurantName',
+                           'restaurantAddress', 'totalTables', 'upiId', 'bankAccountHolder', 'bankName',
+                           'bankAccountLast4', 'bankIfsc', 'fssaiNumber', 'fssaiVerified', 'gstNumber',
+                           'gstRatePercent', 'lastMenuChangeMonth', 'lastMenuChangeAction',
+                           'lastMenuChangeTimestamp', 'setupCompleted', 'subscriptionPlan',
+                           'subscriptionStartMillis', 'subscriptionExpiryMillis', 'subscriptionAutoRenew',
+                           'lastSubscriptionRef', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'ownerName', 'ownerMobile', 'otpVerified', 'restaurantName',
+                           'restaurantAddress', 'totalTables', 'upiId', 'bankAccountHolder', 'bankName',
+                           'bankAccountLast4', 'bankIfsc', 'fssaiNumber', 'fssaiVerified', 'gstNumber',
+                           'gstRatePercent', 'lastMenuChangeMonth', 'lastMenuChangeAction',
+                           'lastMenuChangeTimestamp', 'setupCompleted', 'subscriptionPlan',
+                           'subscriptionStartMillis', 'subscriptionExpiryMillis', 'subscriptionAutoRenew',
+                           'lastSubscriptionRef', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidRestaurantConfig(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(configId) &&
+                         isValidRestaurantConfig(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'ownerName', 'ownerMobile', 'otpVerified', 'restaurantName',
+                           'restaurantAddress', 'totalTables', 'upiId', 'bankAccountHolder', 'bankName',
+                           'bankAccountLast4', 'bankIfsc', 'fssaiNumber', 'fssaiVerified', 'gstNumber',
+                           'gstRatePercent', 'lastMenuChangeMonth', 'lastMenuChangeAction',
+                           'lastMenuChangeTimestamp', 'setupCompleted', 'subscriptionPlan',
+                           'subscriptionStartMillis', 'subscriptionExpiryMillis', 'subscriptionAutoRenew',
+                           'lastSubscriptionRef', 'updatedAt'
+                         ]);
+        allow delete: if false;
+      }
+
+      match /menuItems/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(itemId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'name', 'description', 'category', 'priceRupees', 'veg',
+                           'imageKey', 'spiceLevel', 'prepMinutes', 'ratingSum', 'ratingCount',
+                           'available', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'name', 'description', 'category', 'priceRupees', 'veg',
+                           'imageKey', 'spiceLevel', 'prepMinutes', 'ratingSum', 'ratingCount',
+                           'available', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidMenuItem(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(itemId) &&
+                         isValidMenuItem(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'description', 'category', 'priceRupees', 'veg',
+                           'imageKey', 'spiceLevel', 'prepMinutes', 'ratingSum', 'ratingCount',
+                           'available', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+
+      match /orders/{orderId} {
+        allow get: if isOwner(userId) && isValidId(orderId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(orderId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'orderCode', 'tableNumber', 'customerName', 'itemsSummary',
+                           'itemsEncoded', 'subtotal', 'gstAmount', 'totalAmount', 'paymentMethod',
+                           'utrReference', 'claimedAmount', 'paymentStatus', 'orderStatus',
+                           'fraudRiskScore', 'fraudFlags', 'aiAnalysisSummary', 'chefMessage',
+                           'billerNote', 'chefAlertAcknowledged', 'rated', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'orderCode', 'tableNumber', 'customerName', 'itemsSummary',
+                           'itemsEncoded', 'subtotal', 'gstAmount', 'totalAmount', 'paymentMethod',
+                           'utrReference', 'claimedAmount', 'paymentStatus', 'orderStatus',
+                           'fraudRiskScore', 'fraudFlags', 'aiAnalysisSummary', 'chefMessage',
+                           'billerNote', 'chefAlertAcknowledged', 'rated', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidOrder(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(orderId) &&
+                         isValidOrder(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'paymentStatus', 'orderStatus', 'fraudRiskScore', 'fraudFlags',
+                           'aiAnalysisSummary', 'chefMessage', 'billerNote',
+                           'chefAlertAcknowledged', 'rated', 'updatedAt'
+                         ]);
+        allow delete: if false;
+      }
+
+      match /ratings/{ratingId} {
+        allow get: if isOwner(userId) && isValidId(ratingId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(ratingId) &&
+                         incoming().keys().hasAll(['userId', 'orderId', 'menuItemId', 'dishName', 'tableNumber', 'stars', 'comment', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'orderId', 'menuItemId', 'dishName', 'tableNumber', 'stars', 'comment', 'createdAt']) &&
+                         isValidDishRating(incoming(), userId);
+        allow update, delete: if false;
+      }
+
+      match /notifications/{notifId} {
+        allow get: if isOwner(userId) && isValidId(notifId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(notifId) &&
+                         incoming().keys().hasAll(['userId', 'orderId', 'orderCode', 'tableNumber', 'title', 'message', 'readFlag', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'orderId', 'orderCode', 'tableNumber', 'title', 'message', 'readFlag', 'createdAt']) &&
+                         isValidNotification(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(notifId) &&
+                         isValidNotification(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['readFlag']);
+        allow delete: if false;
+      }
+
+      match /menuLogs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(logId) &&
+                         incoming().keys().hasAll(['userId', 'monthKey', 'actionType', 'itemName', 'priceRupees', 'ownerName', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'monthKey', 'actionType', 'itemName', 'priceRupees', 'ownerName', 'createdAt']) &&
+                         isValidMenuLog(incoming(), userId);
+        allow update, delete: if false;
+      }
+
+      match /ownerAlerts/{alertId} {
+        allow get: if isOwner(userId) && isValidId(alertId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(alertId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'message', 'severity', 'readFlag', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'message', 'severity', 'readFlag', 'createdAt']) &&
+                         isValidOwnerAlert(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(alertId) &&
+                         isValidOwnerAlert(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['readFlag']);
+        allow delete: if false;
+      }
+
+      match /subscriptionPayments/{paymentId} {
+        allow get: if isOwner(userId) && isValidId(paymentId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(paymentId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'planName', 'durationDays', 'amountRupees', 'gstRupees',
+                           'totalRupees', 'referenceId', 'ownerName', 'periodEndMillis', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'planName', 'durationDays', 'amountRupees', 'gstRupees',
+                           'totalRupees', 'referenceId', 'ownerName', 'periodEndMillis', 'createdAt'
+                         ]) &&
+                         isValidSubscriptionPayment(incoming(), userId);
+        allow update, delete: if false;
+      }
+    }
+  }
+}

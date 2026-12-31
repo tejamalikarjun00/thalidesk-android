@@ -1,11 +1,7 @@
 package com.example.data.local
 
-import androidx.room.Entity
-import androidx.room.PrimaryKey
-
-@Entity(tableName = "restaurant_config")
 data class RestaurantConfigEntity(
-    @PrimaryKey val id: Int = 1,
+    val id: String = "main",
     val ownerName: String,
     val ownerMobile: String,
     val otpVerified: Boolean,
@@ -32,9 +28,8 @@ data class RestaurantConfigEntity(
     val lastSubscriptionRef: String = "",
 )
 
-@Entity(tableName = "menu_items")
 data class MenuItemEntity(
-    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val id: String = "",
     val name: String,
     val description: String,
     val category: String,
@@ -52,9 +47,8 @@ data class MenuItemEntity(
         get() = if (ratingCount > 0) ratingSum / ratingCount else 0.0
 }
 
-@Entity(tableName = "orders")
 data class OrderEntity(
-    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val id: String = "",
     val orderCode: String,
     val tableNumber: Int,
     val customerName: String,
@@ -79,11 +73,10 @@ data class OrderEntity(
     val updatedAt: Long = System.currentTimeMillis(),
 )
 
-@Entity(tableName = "dish_ratings")
 data class DishRatingEntity(
-    @PrimaryKey(autoGenerate = true) val id: Int = 0,
-    val orderId: Int,
-    val menuItemId: Int,
+    val id: String = "",
+    val orderId: String,
+    val menuItemId: String,
     val dishName: String,
     val tableNumber: Int,
     val stars: Int,
@@ -91,10 +84,9 @@ data class DishRatingEntity(
     val createdAt: Long = System.currentTimeMillis(),
 )
 
-@Entity(tableName = "customer_notifications")
 data class CustomerNotificationEntity(
-    @PrimaryKey(autoGenerate = true) val id: Int = 0,
-    val orderId: Int,
+    val id: String = "",
+    val orderId: String,
     val orderCode: String,
     val tableNumber: Int,
     val title: String,
@@ -103,9 +95,8 @@ data class CustomerNotificationEntity(
     val createdAt: Long = System.currentTimeMillis(),
 )
 
-@Entity(tableName = "menu_change_logs")
 data class MenuChangeLogEntity(
-    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val id: String = "",
     val monthKey: String,
     val actionType: String,
     val itemName: String,
@@ -117,9 +108,8 @@ data class MenuChangeLogEntity(
 /**
  * Strictly Owner-only subscription alerts. Never exposed to Chef, Biller, or Customer views.
  */
-@Entity(tableName = "owner_subscription_alerts")
 data class OwnerSubscriptionAlertEntity(
-    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val id: String = "",
     val title: String,
     val message: String,
     val severity: String, // INFO, WARNING, EXPIRED
@@ -127,9 +117,8 @@ data class OwnerSubscriptionAlertEntity(
     val createdAt: Long = System.currentTimeMillis(),
 )
 
-@Entity(tableName = "subscription_payment_logs")
 data class SubscriptionPaymentLogEntity(
-    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val id: String = "",
     val planName: String,
     val durationDays: Int,
     val amountRupees: Double,

@@ -105,14 +105,14 @@ fun computeSubscriptionState(
 }
 
 data class OrderedLineItem(
-    val menuItemId: Int,
+    val menuItemId: String,
     val name: String,
     val quantity: Int,
     val unitPrice: Double,
 )
 
 data class CartEntry(
-    val menuItemId: Int,
+    val menuItemId: String,
     val name: String,
     val unitPrice: Double,
     val veg: Boolean,
@@ -138,8 +138,9 @@ data class MonthlyMenuLockState(
 
 fun encodeLineItems(items: List<OrderedLineItem>): String =
     items.joinToString("|") { line ->
+        val safeId = line.menuItemId.replace(":", "").replace("|", "")
         val safeName = line.name.replace(":", " ").replace("|", " ")
-        "${line.menuItemId}:$safeName:${line.quantity}:${line.unitPrice}"
+        "$safeId:$safeName:${line.quantity}:${line.unitPrice}"
     }
 
 fun decodeLineItems(raw: String): List<OrderedLineItem> {
@@ -147,7 +148,8 @@ fun decodeLineItems(raw: String): List<OrderedLineItem> {
     return raw.split("|").mapNotNull { token ->
         val parts = token.split(":")
         if (parts.size < 4) return@mapNotNull null
-        val id = parts[0].toIntOrNull() ?: return@mapNotNull null
+        val id = parts[0].trim()
+        if (id.isEmpty()) return@mapNotNull null
         val name = parts[1]
         val qty = parts[2].toIntOrNull() ?: 1
         val price = parts[3].toDoubleOrNull() ?: 0.0

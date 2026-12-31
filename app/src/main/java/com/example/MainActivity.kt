@@ -16,17 +16,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.ai.FirebaseAiRepository
+import com.example.data.firebase.configureAppCheck
 import com.example.data.model.UserRole
+import com.example.data.repository.FirestoreAnnaRepository
 import com.example.ui.AnnaViewModel
 import com.example.ui.components.TopAlertBanner
+import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BillerScreen
 import com.example.ui.screens.ChefScreen
 import com.example.ui.screens.CustomerScreen
@@ -34,23 +46,82 @@ import com.example.ui.screens.DishRatingDialog
 import com.example.ui.screens.OwnerScreen
 import com.example.ui.screens.QrScannerOverlay
 import com.example.ui.screens.RoleHubScreen
+import com.example.ui.screens.signOutFromApp
 import com.example.ui.theme.AnnaAiTheme
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Configure App Check with launch intent before any UI, ViewModel, or Firebase operations.
+        configureAppCheck(this, intent)
+
         enableEdgeToEdge()
         setContent {
             AnnaAiTheme {
-                AnnaAiApp()
+                val context = LocalContext.current
+                val scope = rememberCoroutineScope()
+                var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+
+                DisposableEffect(Unit) {
+                    val listener = FirebaseAuth.AuthStateListener { auth ->
+                        currentUser = auth.currentUser
+                    }
+                    Firebase.auth.addAuthStateListener(listener)
+                    onDispose { Firebase.auth.removeAuthStateListener(listener) }
+                }
+
+                val user = currentUser
+                if (user == null) {
+                    AuthScreen()
+                } else {
+                    val uid = user.uid
+                    key(uid) {
+                        val db = remember(context) {
+                            FirebaseFirestore.getInstance(
+                                context.getString(R.string.firestore_database_id)
+                            )
+                        }
+                        val vm: AnnaViewModel = viewModel(
+                            key = uid,
+                            factory = viewModelFactory {
+                                initializer {
+                                    AnnaViewModel(
+                                        appContext = context.applicationContext,
+                                        repository = FirestoreAnnaRepository(
+                                            db = db,
+                                            aiRepository = FirebaseAiRepository(),
+                                        ),
+                                    )
+                                }
+                            },
+                        )
+                        AnnaAiApp(
+                            viewModel = vm,
+                            onSignOut = {
+                                scope.launch {
+                                    signOutFromApp(context)
+                                }
+                            },
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun AnnaAiApp(viewModel: AnnaViewModel = viewModel()) {
+private fun AnnaAiApp(
+    viewModel: AnnaViewModel,
+    onSignOut: () -> Unit,
+) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snapshot by viewModel.dataState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -86,6 +157,7 @@ private fun AnnaAiApp(viewModel: AnnaViewModel = viewModel()) {
                 aiNoticeText = uiState.aiNoticeText,
                 onSelectRole = { role -> viewModel.selectRole(role) },
                 onOpenScanner = { mode -> viewModel.openScanner(mode) },
+                onSignOut = onSignOut,
             )
             UserRole.CUSTOMER -> CustomerScreen(
                 uiState = uiState,

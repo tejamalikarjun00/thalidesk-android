@@ -1,0 +1,226 @@
+{
+  "entities": {
+    "RestaurantConfig": {
+      "title": "RestaurantConfig",
+      "description": "Restaurant profile, compliance metadata, masked settlement details, monthly menu lock, and owner-only subscription state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the restaurant account owner." },
+        "ownerName": { "type": "string" },
+        "ownerMobile": { "type": "string" },
+        "otpVerified": { "type": "boolean" },
+        "restaurantName": { "type": "string" },
+        "restaurantAddress": { "type": "string" },
+        "totalTables": { "type": "integer" },
+        "upiId": { "type": "string" },
+        "bankAccountHolder": { "type": "string" },
+        "bankName": { "type": "string" },
+        "bankAccountLast4": { "type": "string" },
+        "bankIfsc": { "type": "string" },
+        "fssaiNumber": { "type": "string" },
+        "fssaiVerified": { "type": "boolean" },
+        "gstNumber": { "type": "string" },
+        "gstRatePercent": { "type": "number" },
+        "lastMenuChangeMonth": { "type": "string" },
+        "lastMenuChangeAction": { "type": "string" },
+        "lastMenuChangeTimestamp": { "type": "integer" },
+        "setupCompleted": { "type": "boolean" },
+        "subscriptionPlan": { "type": "string", "enum": ["MONTHLY", "THREE_MONTHS"] },
+        "subscriptionStartMillis": { "type": "integer" },
+        "subscriptionExpiryMillis": { "type": "integer" },
+        "subscriptionAutoRenew": { "type": "boolean" },
+        "lastSubscriptionRef": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId", "ownerName", "ownerMobile", "otpVerified", "restaurantName",
+        "restaurantAddress", "totalTables", "upiId", "bankAccountHolder", "bankName",
+        "bankAccountLast4", "bankIfsc", "fssaiNumber", "fssaiVerified", "gstNumber",
+        "gstRatePercent", "lastMenuChangeMonth", "lastMenuChangeAction",
+        "lastMenuChangeTimestamp", "setupCompleted", "subscriptionPlan",
+        "subscriptionStartMillis", "subscriptionExpiryMillis", "subscriptionAutoRenew",
+        "lastSubscriptionRef", "createdAt", "updatedAt"
+      ]
+    },
+    "MenuItem": {
+      "title": "MenuItem",
+      "description": "Dish listed on the restaurant QR menu.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "priceRupees": { "type": "number" },
+        "veg": { "type": "boolean" },
+        "imageKey": { "type": "string" },
+        "spiceLevel": { "type": "integer" },
+        "prepMinutes": { "type": "integer" },
+        "ratingSum": { "type": "number" },
+        "ratingCount": { "type": "integer" },
+        "available": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId", "name", "description", "category", "priceRupees", "veg",
+        "imageKey", "spiceLevel", "prepMinutes", "ratingSum", "ratingCount",
+        "available", "createdAt", "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Table QR order with payment verification, AI fraud check, and kitchen dispatch state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "orderCode": { "type": "string" },
+        "tableNumber": { "type": "integer" },
+        "customerName": { "type": "string" },
+        "itemsSummary": { "type": "string" },
+        "itemsEncoded": { "type": "string" },
+        "subtotal": { "type": "number" },
+        "gstAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "paymentMethod": { "type": "string" },
+        "utrReference": { "type": "string" },
+        "claimedAmount": { "type": "number" },
+        "paymentStatus": { "type": "string" },
+        "orderStatus": { "type": "string" },
+        "fraudRiskScore": { "type": "integer" },
+        "fraudFlags": { "type": "string" },
+        "aiAnalysisSummary": { "type": "string" },
+        "chefMessage": { "type": "string" },
+        "billerNote": { "type": "string" },
+        "chefAlertAcknowledged": { "type": "boolean" },
+        "rated": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId", "orderCode", "tableNumber", "customerName", "itemsSummary",
+        "itemsEncoded", "subtotal", "gstAmount", "totalAmount", "paymentMethod",
+        "utrReference", "claimedAmount", "paymentStatus", "orderStatus",
+        "fraudRiskScore", "fraudFlags", "aiAnalysisSummary", "chefMessage",
+        "billerNote", "chefAlertAcknowledged", "rated", "createdAt", "updatedAt"
+      ]
+    },
+    "DishRating": {
+      "title": "DishRating",
+      "description": "Customer rating submitted after scanning table QR.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "orderId": { "type": "string" },
+        "menuItemId": { "type": "string" },
+        "dishName": { "type": "string" },
+        "tableNumber": { "type": "integer" },
+        "stars": { "type": "integer" },
+        "comment": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "orderId", "menuItemId", "dishName", "tableNumber", "stars", "comment", "createdAt"]
+    },
+    "CustomerNotification": {
+      "title": "CustomerNotification",
+      "description": "Order verification and ready alerts for diners.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "orderId": { "type": "string" },
+        "orderCode": { "type": "string" },
+        "tableNumber": { "type": "integer" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "readFlag": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "orderId", "orderCode", "tableNumber", "title", "message", "readFlag", "createdAt"]
+    },
+    "MenuChangeLog": {
+      "title": "MenuChangeLog",
+      "description": "Audit log of monthly-once menu add/remove actions.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "monthKey": { "type": "string" },
+        "actionType": { "type": "string", "enum": ["ADDED", "REMOVED"] },
+        "itemName": { "type": "string" },
+        "priceRupees": { "type": "number" },
+        "ownerName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "monthKey", "actionType", "itemName", "priceRupees", "ownerName", "createdAt"]
+    },
+    "OwnerSubscriptionAlert": {
+      "title": "OwnerSubscriptionAlert",
+      "description": "Private owner-only subscription expiry and activation alerts.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "severity": { "type": "string", "enum": ["INFO", "WARNING", "EXPIRED"] },
+        "readFlag": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "title", "message", "severity", "readFlag", "createdAt"]
+    },
+    "SubscriptionPaymentLog": {
+      "title": "SubscriptionPaymentLog",
+      "description": "Owner-only subscription payment receipt log.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "planName": { "type": "string" },
+        "durationDays": { "type": "integer" },
+        "amountRupees": { "type": "number" },
+        "gstRupees": { "type": "number" },
+        "totalRupees": { "type": "number" },
+        "referenceId": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "periodEndMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId", "planName", "durationDays", "amountRupees", "gstRupees",
+        "totalRupees", "referenceId", "ownerName", "periodEndMillis", "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/config/{configId}": {
+      "schema": { "$ref": "#/entities/RestaurantConfig" },
+      "description": "Single restaurant configuration document (main) per signed-in workspace."
+    },
+    "/users/{userId}/menuItems/{itemId}": {
+      "schema": { "$ref": "#/entities/MenuItem" },
+      "description": "Menu dishes for the restaurant."
+    },
+    "/users/{userId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Live orders and payment/fraud verification states."
+    },
+    "/users/{userId}/ratings/{ratingId}": {
+      "schema": { "$ref": "#/entities/DishRating" },
+      "description": "Customer dish ratings."
+    },
+    "/users/{userId}/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/CustomerNotification" },
+      "description": "Order verification and ready alerts."
+    },
+    "/users/{userId}/menuLogs/{logId}": {
+      "schema": { "$ref": "#/entities/MenuChangeLog" },
+      "description": "Once-per-month menu change audit entries."
+    },
+    "/users/{userId}/ownerAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/OwnerSubscriptionAlert" },
+      "description": "Private owner-only subscription alerts."
+    },
+    "/users/{userId}/subscriptionPayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/SubscriptionPaymentLog" },
+      "description": "Private owner-only subscription billing receipts."
+    }
+  }
+}

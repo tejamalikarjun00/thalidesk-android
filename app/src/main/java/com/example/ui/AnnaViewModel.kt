@@ -1,10 +1,8 @@
 package com.example.ui
 
-import android.app.Application
-import androidx.lifecycle.AndroidViewModel
+import android.content.Context
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.ai.PlaceholderAiRepository
-import com.example.data.local.AnnaDatabase
 import com.example.data.local.CustomerNotificationEntity
 import com.example.data.local.DishRatingEntity
 import com.example.data.local.MenuChangeLogEntity
@@ -23,7 +21,7 @@ import com.example.data.model.SubscriptionPlan
 import com.example.data.model.SubscriptionStateSummary
 import com.example.data.model.UserRole
 import com.example.data.model.computeSubscriptionState
-import com.example.data.repository.AnnaRepository
+import com.example.data.repository.FirestoreAnnaRepository
 import com.example.data.repository.MonthlyMenuResult
 import com.example.data.util.NotificationHelper
 import com.example.data.util.SecurityValidators
@@ -49,14 +47,15 @@ data class AnnaUiState(
     val currentRole: UserRole? = null, // null = Welcome / Role Switcher Hub
     val activeTableNumber: Int? = null, // null until customer scans QR
     val selectedCategory: MenuCategory = MenuCategory.ALL,
-    val cart: Map<Int, Int> = emptyMap(),
+    val cart: Map<String, Int> = emptyMap(),
     val ownerOtpSentCode: String? = null,
     val ownerOtpVerified: Boolean = false,
     val ownerAuthenticated: Boolean = false,
     val banner: BannerMessage? = null,
     val statusToast: String? = null,
-    val isAiPlaceholderMode: Boolean = true,
+    val isAiPlaceholderMode: Boolean = false,
     val aiNoticeText: String = "",
+    val isSubmittingOrder: Boolean = false,
     val requestNotificationPermissionTrigger: Int = 0,
     val lastReadyOrderCode: String? = null,
     val scannerMode: ScannerMode? = null,
@@ -126,25 +125,29 @@ data class AnnaDashboardSnapshot(
         )
 }
 
-class AnnaViewModel(application: Application) : AndroidViewModel(application) {
-    private val dao = AnnaDatabase.getInstance(application).annaDao()
-    private val aiRepository = PlaceholderAiRepository()
-    private val repository = AnnaRepository(dao, aiRepository)
+class AnnaViewModel(
+    private val appContext: Context,
+    private val repository: FirestoreAnnaRepository,
+) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
         AnnaUiState(
-            isAiPlaceholderMode = !aiRepository.isLiveAiConnected,
-            aiNoticeText = aiRepository.noticeText,
+            isAiPlaceholderMode = !repository.aiRepository.isLiveAiConnected,
+            aiNoticeText = repository.aiRepository.noticeText,
         )
     )
     val uiState: StateFlow<AnnaUiState> = _uiState.asStateFlow()
 
+    private val onStreamError: (String) -> Unit = { message ->
+        showAlertBanner("Cloud Sync Issue", message)
+    }
+
     val dataState: StateFlow<AnnaDashboardSnapshot> = combine(
-        repository.configFlow,
-        repository.menuItemsFlow,
-        repository.ordersFlow,
-        repository.ratingsFlow,
-        repository.notificationsFlow,
+        repository.observeConfig(onStreamError),
+        repository.observeMenuItems(onStreamError),
+        repository.observeOrders(onStreamError),
+        repository.observeRatings(onStreamError),
+        repository.observeNotifications(onStreamError),
     ) { config, menu, orders, ratings, notifs ->
         AnnaDashboardSnapshot(
             config = config,
@@ -153,11 +156,11 @@ class AnnaViewModel(application: Application) : AndroidViewModel(application) {
             ratings = ratings,
             notifications = notifs,
         )
-    }.combine(repository.menuChangeLogsFlow) { snapshot, logs ->
+    }.combine(repository.observeMenuChangeLogs(onStreamError)) { snapshot, logs ->
         snapshot.copy(menuLogs = logs)
-    }.combine(repository.ownerSubscriptionAlertsFlow) { snapshot, subAlerts ->
+    }.combine(repository.observeOwnerSubscriptionAlerts(onStreamError)) { snapshot, subAlerts ->
         snapshot.copy(ownerSubscriptionAlerts = subAlerts)
-    }.combine(repository.subscriptionPaymentsFlow) { snapshot, subPayments ->
+    }.combine(repository.observeSubscriptionPayments(onStreamError)) { snapshot, subPayments ->
         snapshot.copy(subscriptionPayments = subPayments)
     }.stateIn(
         scope = viewModelScope,
@@ -167,8 +170,10 @@ class AnnaViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
-            repository.ensureSeeded()
-            NotificationHelper.ensureChannel(getApplication())
+            NotificationHelper.ensureChannel(appContext)
+            repository.ensureSeeded().onFailure { e ->
+                showAlertBanner("Setup Issue", e.message ?: "Unable to initialize cloud restaurant profile.")
+            }
         }
     }
 
@@ -224,23 +229,19 @@ class AnnaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectedCategory = category) }
     }
 
-    fun incrementCart(itemId: Int) {
+    fun incrementCart(itemId: String) {
         _uiState.update { state ->
             val current = state.cart[itemId] ?: 0
             state.copy(cart = state.cart + (itemId to (current + 1)))
         }
     }
 
-    fun decrementCart(itemId: Int) {
+    fun decrementCart(itemId: String) {
         _uiState.update { state ->
             val current = state.cart[itemId] ?: 0
             val next = if (current <= 1) state.cart - itemId else state.cart + (itemId to (current - 1))
             state.copy(cart = next)
         }
-    }
-
-    fun clearCart() {
-        _uiState.update { it.copy(cart = emptyMap()) }
     }
 
     fun buildCartEntries(): List<CartEntry> {
@@ -264,6 +265,7 @@ class AnnaViewModel(application: Application) : AndroidViewModel(application) {
         utrReference: String,
         claimedAmount: Double,
     ) {
+        if (_uiState.value.isSubmittingOrder) return
         val table = _uiState.value.activeTableNumber ?: 1
         val entries = buildCartEntries()
         if (entries.isEmpty()) {
@@ -271,8 +273,10 @@ class AnnaViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val gstRate = dataState.value.config?.gstRatePercent ?: 5.0
+        val existingOrders = dataState.value.orders
         viewModelScope.launch {
-            val placed = repository.placeCustomerOrder(
+            _uiState.update { it.copy(isSubmittingOrder = true) }
+            val result = repository.placeCustomerOrder(
                 tableNumber = table,
                 customerName = customerName,
                 cart = entries,
@@ -280,126 +284,157 @@ class AnnaViewModel(application: Application) : AndroidViewModel(application) {
                 utrReference = utrReference,
                 claimedAmount = claimedAmount,
                 gstRatePercent = gstRate,
+                existingOrders = existingOrders,
             )
-            _uiState.update {
-                it.copy(
-                    cart = emptyMap(),
-                    banner = BannerMessage(
-                        title = "Order ${placed.orderCode} Sent to Biller",
-                        body = if (placed.fraudRiskScore >= 50) {
-                            "Payment flagged for manual verification (Risk ${placed.fraudRiskScore}/100)."
-                        } else {
-                            "Awaiting biller confirmation before kitchen dispatch."
-                        },
-                        isAlert = placed.fraudRiskScore >= 50,
-                    ),
-                )
+            _uiState.update { it.copy(isSubmittingOrder = false) }
+            result.onSuccess { placed ->
+                _uiState.update {
+                    it.copy(
+                        cart = emptyMap(),
+                        banner = BannerMessage(
+                            title = "Order ${placed.orderCode} Sent to Biller",
+                            body = if (placed.fraudRiskScore >= 50) {
+                                "Gemini AI flagged payment for manual check (Risk ${placed.fraudRiskScore}/100)."
+                            } else {
+                                "Gemini AI check cleared (${placed.fraudRiskScore}/100). Awaiting biller confirmation."
+                            },
+                            isAlert = placed.fraudRiskScore >= 50,
+                        ),
+                    )
+                }
+            }.onFailure { e ->
+                showAlertBanner("Order Verification Failed", e.message ?: "Could not submit order.")
             }
         }
     }
 
     fun billerConfirm(order: OrderEntity, note: String) {
         viewModelScope.launch {
-            repository.billerConfirmOrder(order, note)
-            _uiState.update {
-                it.copy(
-                    banner = BannerMessage(
-                        title = "Sent to Chef: Table ${order.tableNumber}",
-                        body = "${order.orderCode} payment verified cleanly. Instant kitchen alert triggered!",
-                        isAlert = false,
+            repository.billerConfirmOrder(order, note).onSuccess {
+                _uiState.update {
+                    it.copy(
+                        banner = BannerMessage(
+                            title = "Sent to Chef: Table ${order.tableNumber}",
+                            body = "${order.orderCode} payment verified cleanly. Instant kitchen alert triggered!",
+                            isAlert = false,
+                        )
                     )
-                )
+                }
+            }.onFailure { e ->
+                showAlertBanner("Confirm Failed", e.message ?: "Unable to verify order.")
             }
         }
     }
 
     fun billerReject(order: OrderEntity, isPrank: Boolean, note: String) {
         viewModelScope.launch {
-            repository.billerRejectFakeOrPrank(order, isPrank, note)
-            _uiState.update {
-                it.copy(
-                    banner = BannerMessage(
-                        title = if (isPrank) "Prank Order Blocked" else "Fake Payment Rejected",
-                        body = "${order.orderCode} stopped before reaching the kitchen.",
-                        isAlert = true,
+            repository.billerRejectFakeOrPrank(order, isPrank, note).onSuccess {
+                _uiState.update {
+                    it.copy(
+                        banner = BannerMessage(
+                            title = if (isPrank) "Prank Order Blocked" else "Fake Payment Rejected",
+                            body = "${order.orderCode} stopped before reaching the kitchen.",
+                            isAlert = true,
+                        )
                     )
-                )
+                }
+            }.onFailure { e ->
+                showAlertBanner("Action Failed", e.message ?: "Unable to reject order.")
             }
         }
     }
 
     fun chefStartCooking(order: OrderEntity) {
         viewModelScope.launch {
-            repository.chefStartCooking(order)
-            showToast("Table ${order.tableNumber} (${order.orderCode}) moved to Cooking.")
+            repository.chefStartCooking(order).onSuccess {
+                showToast("Table ${order.tableNumber} (${order.orderCode}) moved to Cooking.")
+            }.onFailure { e ->
+                showToast(e.message ?: "Failed to update kitchen status.")
+            }
         }
     }
 
-    fun chefAcknowledge(orderId: Int) {
+    fun chefAcknowledge(orderId: String) {
         viewModelScope.launch {
-            repository.chefAcknowledgeAlert(orderId)
+            repository.chefAcknowledgeAlert(orderId).onFailure { e ->
+                showToast(e.message ?: "Failed to acknowledge alert.")
+            }
         }
     }
 
     suspend fun getChefDraftMessage(order: OrderEntity): String {
-        return repository.draftChefReadyMessage(order)
+        return repository.draftChefReadyMessage(order).getOrElse { e ->
+            showToast(e.message ?: "Gemini draft failed. You can type a ready message manually.")
+            ""
+        }
     }
 
     fun chefSendReadyNotification(order: OrderEntity, message: String) {
         viewModelScope.launch {
-            val notif = repository.chefMarkReadyAndNotify(order, message)
-            val posted = NotificationHelper.showOrderReadyNotification(
-                context = getApplication(),
-                notificationId = order.id + 100,
-                title = notif.title,
-                message = notif.message,
-            )
-            _uiState.update {
-                it.copy(
-                    lastReadyOrderCode = order.orderCode,
-                    requestNotificationPermissionTrigger = if (!posted) it.requestNotificationPermissionTrigger + 1 else it.requestNotificationPermissionTrigger,
-                    banner = BannerMessage(
-                        title = "Ready Alert Sent to Table ${order.tableNumber}!",
-                        body = notif.message,
-                        isAlert = false,
-                    ),
+            repository.chefMarkReadyAndNotify(order, message).onSuccess { notif ->
+                val posted = NotificationHelper.showOrderReadyNotification(
+                    context = appContext,
+                    notificationId = order.id.hashCode() and 0x7FFFFFFF,
+                    title = notif.title,
+                    message = notif.message,
                 )
+                _uiState.update {
+                    it.copy(
+                        lastReadyOrderCode = order.orderCode,
+                        requestNotificationPermissionTrigger = if (!posted) it.requestNotificationPermissionTrigger + 1 else it.requestNotificationPermissionTrigger,
+                        banner = BannerMessage(
+                            title = "Ready Alert Sent to Table ${order.tableNumber}!",
+                            body = notif.message,
+                            isAlert = false,
+                        ),
+                    )
+                }
+            }.onFailure { e ->
+                showAlertBanner("Notify Failed", e.message ?: "Failed to send ready alert.")
             }
         }
     }
 
     fun markServed(order: OrderEntity) {
         viewModelScope.launch {
-            repository.markOrderServed(order)
-            showToast("${order.orderCode} marked as served.")
+            repository.markOrderServed(order).onSuccess {
+                showToast("${order.orderCode} marked as served.")
+            }.onFailure { e ->
+                showToast(e.message ?: "Failed to mark order served.")
+            }
         }
     }
 
     fun markNotificationsRead() {
         viewModelScope.launch {
-            repository.markNotificationsRead()
+            repository.markNotificationsRead().onFailure { e ->
+                showToast(e.message ?: "Failed to update notifications.")
+            }
         }
     }
 
     fun submitDishRating(
-        orderId: Int,
-        menuItemId: Int,
+        orderId: String,
+        menuItemId: String,
         dishName: String,
         stars: Int,
         comment: String,
     ) {
         val table = _uiState.value.activeTableNumber ?: 1
         viewModelScope.launch {
-            repository.submitDishRating(orderId, menuItemId, dishName, table, stars, comment)
-            _uiState.update {
-                it.copy(
-                    ratingTargetOrder = null,
-                    banner = BannerMessage(
-                        title = "Thanks for Rating $dishName!",
-                        body = "Menu Spotlight updated automatically with your $stars-star review.",
-                        isAlert = false,
-                    ),
-                )
+            repository.submitDishRating(orderId, menuItemId, dishName, table, stars, comment).onSuccess {
+                _uiState.update {
+                    it.copy(
+                        ratingTargetOrder = null,
+                        banner = BannerMessage(
+                            title = "Thanks for Rating $dishName!",
+                            body = "Menu Spotlight updated automatically with your $stars-star review.",
+                            isAlert = false,
+                        ),
+                    )
+                }
+            }.onFailure { e ->
+                showAlertBanner("Rating Failed", e.message ?: "Unable to submit rating.")
             }
         }
     }
@@ -505,7 +540,7 @@ class AnnaViewModel(application: Application) : AndroidViewModel(application) {
 
         val defaultExpiry = System.currentTimeMillis() + 4L * 24L * 60L * 60L * 1000L
         val updated = RestaurantConfigEntity(
-            id = 1,
+            id = "main",
             ownerName = cleanOwner,
             ownerMobile = cleanMobile,
             otpVerified = _uiState.value.ownerOtpVerified || existing?.otpVerified == true,
@@ -532,15 +567,18 @@ class AnnaViewModel(application: Application) : AndroidViewModel(application) {
             lastSubscriptionRef = existing?.lastSubscriptionRef.orEmpty(),
         )
         viewModelScope.launch {
-            repository.saveOwnerSetup(updated)
-            _uiState.update {
-                it.copy(
-                    banner = BannerMessage(
-                        title = "Restaurant Profile Secured",
-                        body = "FSSAI, GST (${updated.gstRatePercent}%), UPI & bank details saved locally.",
-                        isAlert = false,
+            repository.saveOwnerSetup(updated).onSuccess {
+                _uiState.update {
+                    it.copy(
+                        banner = BannerMessage(
+                            title = "Restaurant Profile Synced",
+                            body = "FSSAI, GST (${updated.gstRatePercent}%), UPI & bank details saved to Cloud Firestore.",
+                            isAlert = false,
+                        )
                     )
-                )
+                }
+            }.onFailure { e ->
+                showAlertBanner("Save Failed", e.message ?: "Unable to save restaurant profile.")
             }
         }
     }
@@ -600,71 +638,84 @@ class AnnaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleAvailability(item: MenuItemEntity) {
         viewModelScope.launch {
-            repository.toggleMenuItemAvailability(item.id, !item.available)
+            repository.toggleMenuItemAvailability(item.id, !item.available).onFailure { e ->
+                showToast(e.message ?: "Failed to update dish availability.")
+            }
         }
     }
 
     // Owner-only Subscription Management (strictly isolated to OWNER role)
     fun ownerSubscribeOrRenew(plan: SubscriptionPlan, paymentRef: String, autoRenew: Boolean) {
         viewModelScope.launch {
-            val alert = repository.ownerSubscribeOrRenew(plan, paymentRef, autoRenew)
-            val posted = if (_uiState.value.currentRole == UserRole.OWNER) {
-                NotificationHelper.showOwnerSubscriptionAlert(
-                    context = getApplication(),
-                    notificationId = 9001,
-                    title = alert.title,
-                    message = alert.message,
-                )
-            } else true
-            _uiState.update {
-                it.copy(
-                    requestNotificationPermissionTrigger = if (!posted) it.requestNotificationPermissionTrigger + 1 else it.requestNotificationPermissionTrigger,
-                    banner = BannerMessage(
+            repository.ownerSubscribeOrRenew(plan, paymentRef, autoRenew).onSuccess { alert ->
+                val posted = if (_uiState.value.currentRole == UserRole.OWNER) {
+                    NotificationHelper.showOwnerSubscriptionAlert(
+                        context = appContext,
+                        notificationId = 9001,
                         title = alert.title,
-                        body = "Owner-only confirmation: ${plan.title} active for ${plan.durationDays} days.",
-                        isAlert = false,
-                        ownerOnly = true,
-                    ),
-                )
+                        message = alert.message,
+                    )
+                } else true
+                _uiState.update {
+                    it.copy(
+                        requestNotificationPermissionTrigger = if (!posted) it.requestNotificationPermissionTrigger + 1 else it.requestNotificationPermissionTrigger,
+                        banner = BannerMessage(
+                            title = alert.title,
+                            body = "Owner-only confirmation: ${plan.title} active for ${plan.durationDays} days.",
+                            isAlert = false,
+                            ownerOnly = true,
+                        ),
+                    )
+                }
+            }.onFailure { e ->
+                showAlertBanner("Subscription Update Failed", e.message ?: "Unable to update plan.")
             }
         }
     }
 
     fun ownerToggleAutoRenew(enabled: Boolean) {
         viewModelScope.launch {
-            repository.ownerToggleAutoRenew(enabled)
-            showToast(if (enabled) "Auto-renewal enabled for owner reminders." else "Auto-renewal turned off.")
+            repository.ownerToggleAutoRenew(enabled).onSuccess {
+                showToast(if (enabled) "Auto-renewal enabled for owner reminders." else "Auto-renewal turned off.")
+            }.onFailure { e ->
+                showToast(e.message ?: "Unable to update auto-renew.")
+            }
         }
     }
 
     fun ownerSimulateSubscriptionAlert(daysLeft: Int) {
         viewModelScope.launch {
-            val alert = repository.ownerSimulateExpiryAlert(daysLeft)
-            val posted = if (_uiState.value.currentRole == UserRole.OWNER) {
-                NotificationHelper.showOwnerSubscriptionAlert(
-                    context = getApplication(),
-                    notificationId = if (daysLeft <= 0) 9003 else 9002,
-                    title = alert.title,
-                    message = alert.message,
-                )
-            } else true
-            _uiState.update {
-                it.copy(
-                    requestNotificationPermissionTrigger = if (!posted) it.requestNotificationPermissionTrigger + 1 else it.requestNotificationPermissionTrigger,
-                    banner = BannerMessage(
+            repository.ownerSimulateExpiryAlert(daysLeft).onSuccess { alert ->
+                val posted = if (_uiState.value.currentRole == UserRole.OWNER) {
+                    NotificationHelper.showOwnerSubscriptionAlert(
+                        context = appContext,
+                        notificationId = if (daysLeft <= 0) 9003 else 9002,
                         title = alert.title,
-                        body = "Sent strictly to Owner only (hidden from Chef, Biller & Customer).",
-                        isAlert = true,
-                        ownerOnly = true,
-                    ),
-                )
+                        message = alert.message,
+                    )
+                } else true
+                _uiState.update {
+                    it.copy(
+                        requestNotificationPermissionTrigger = if (!posted) it.requestNotificationPermissionTrigger + 1 else it.requestNotificationPermissionTrigger,
+                        banner = BannerMessage(
+                            title = alert.title,
+                            body = "Sent strictly to Owner only (hidden from Chef, Biller & Customer).",
+                            isAlert = true,
+                            ownerOnly = true,
+                        ),
+                    )
+                }
+            }.onFailure { e ->
+                showAlertBanner("Alert Failed", e.message ?: "Unable to create owner alert.")
             }
         }
     }
 
     fun ownerMarkSubscriptionAlertsRead() {
         viewModelScope.launch {
-            repository.ownerMarkSubscriptionAlertsRead()
+            repository.ownerMarkSubscriptionAlertsRead().onFailure { e ->
+                showToast(e.message ?: "Failed to mark owner alerts read.")
+            }
         }
     }
 
@@ -678,5 +729,11 @@ class AnnaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun showToast(msg: String) {
         _uiState.update { it.copy(statusToast = msg) }
+    }
+
+    private fun showAlertBanner(title: String, body: String) {
+        _uiState.update {
+            it.copy(banner = BannerMessage(title = title, body = body, isAlert = true))
+        }
     }
 }

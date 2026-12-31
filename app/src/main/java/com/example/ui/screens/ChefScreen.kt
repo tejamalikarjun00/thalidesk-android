@@ -94,7 +94,7 @@ fun ChefScreen(
     snapshot: AnnaDashboardSnapshot,
     aiNoticeText: String,
     onBackToHub: () -> Unit,
-    onAcknowledgeAlert: (Int) -> Unit,
+    onAcknowledgeAlert: (String) -> Unit,
     onStartCooking: (OrderEntity) -> Unit,
     onDraftReadyMessage: suspend (OrderEntity) -> String,
     onSendReadyNotification: (OrderEntity, String) -> Unit,
