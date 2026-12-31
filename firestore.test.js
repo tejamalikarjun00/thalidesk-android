@@ -284,3 +284,166 @@ test("Rejects shadow fields, invalid stars, future timestamps, and @DocumentId i
     })
   );
 });
+
+test("Shared restaurant invite codes enforce lookup-only access and block OWNER self-claim", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastTime(5000);
+
+  // Alice creates a CHEF invite
+  await assertSucceeds(
+    alice.collection("restaurantInvites").doc("CHEF2026").set({
+      restaurantId: ALICE_UID,
+      restaurantName: "Dakshin Spice House",
+      role: "CHEF",
+      createdBy: ALICE_UID,
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Bob can look up the exact code, cannot list all invites, cannot forge invites for Alice
+  await assertSucceeds(bob.collection("restaurantInvites").doc("CHEF2026").get());
+  await assertFails(bob.collection("restaurantInvites").get());
+  await assertFails(
+    bob.collection("restaurantInvites").doc("FAKE9999").set({
+      restaurantId: ALICE_UID,
+      restaurantName: "Spoof",
+      role: "CHEF",
+      createdBy: ALICE_UID,
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Bob cannot claim BILLER or OWNER using a CHEF invite
+  await assertFails(
+    bob.collection("users").doc(ALICE_UID).collection("members").doc(BOB_UID).set({
+      userId: BOB_UID,
+      restaurantId: ALICE_UID,
+      role: "BILLER",
+      displayName: "Bob",
+      email: "bob@example.com",
+      inviteCode: "CHEF2026",
+      active: true,
+      joinedAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Bob joins with matching CHEF invite
+  await assertSucceeds(
+    bob.collection("users").doc(ALICE_UID).collection("members").doc(BOB_UID).set({
+      userId: BOB_UID,
+      restaurantId: ALICE_UID,
+      role: "CHEF",
+      displayName: "Chef Bob",
+      email: "bob@example.com",
+      inviteCode: "CHEF2026",
+      active: true,
+      joinedAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Bob's userProfile cannot claim OWNER role on Alice's restaurant
+  await assertFails(
+    bob.collection("userProfiles").doc(BOB_UID).set({
+      userId: BOB_UID,
+      activeRestaurantId: ALICE_UID,
+      activeRole: "OWNER",
+      activeRestaurantName: "Dakshin Spice House",
+      inviteCodeUsed: "CHEF2026",
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    bob.collection("userProfiles").doc(BOB_UID).set({
+      userId: BOB_UID,
+      activeRestaurantId: ALICE_UID,
+      activeRole: "CHEF",
+      activeRestaurantName: "Dakshin Spice House",
+      inviteCodeUsed: "CHEF2026",
+      updatedAt: ts,
+    })
+  );
+});
+
+test("Role-based isolation restricts Chef, Biller, and Customer access and honors revocation", async () => {
+  const CHEF_UID = "chef_user_3";
+  const BILLER_UID = "biller_user_4";
+  const CUST_UID = "customer_user_5";
+  const ts = pastTime(8000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(ALICE_UID).collection("config").doc("main").set(sampleConfig(ALICE_UID, ts));
+    await db.collection("users").doc(ALICE_UID).collection("orders").doc("o1").set(sampleOrder(ALICE_UID, ts));
+    await db.collection("users").doc(ALICE_UID).collection("ownerAlerts").doc("a1").set({
+      userId: ALICE_UID, title: "Private", message: "Billing", severity: "INFO", readFlag: false, createdAt: ts,
+    });
+    await db.collection("users").doc(ALICE_UID).collection("subscriptionPayments").doc("p1").set({
+      userId: ALICE_UID, planName: "Monthly", durationDays: 30, amountRupees: 999, gstRupees: 179.82,
+      totalRupees: 1178.82, referenceId: "GPA.123", ownerName: "Alice", periodEndMillis: Date.now() + 86400000, createdAt: ts,
+    });
+    for (const [mUid, role, code] of [
+      [CHEF_UID, "CHEF", "CHEF1111"],
+      [BILLER_UID, "BILLER", "BILL2222"],
+      [CUST_UID, "CUSTOMER", "CUST3333"],
+    ]) {
+      await db.collection("users").doc(ALICE_UID).collection("members").doc(mUid).set({
+        userId: mUid, restaurantId: ALICE_UID, role, displayName: role, email: `${role.toLowerCase()}@example.com`,
+        inviteCode: code, active: true, joinedAt: ts, updatedAt: ts,
+      });
+    }
+  });
+
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const chef = testEnv.authenticatedContext(CHEF_UID).firestore();
+  const biller = testEnv.authenticatedContext(BILLER_UID).firestore();
+  const cust = testEnv.authenticatedContext(CUST_UID).firestore();
+
+  // Owner-only secrets blocked for all non-owners
+  for (const ctx of [chef, biller, cust]) {
+    await assertFails(ctx.collection("users").doc(ALICE_UID).collection("ownerAlerts").get());
+    await assertFails(ctx.collection("users").doc(ALICE_UID).collection("subscriptionPayments").get());
+    await assertFails(ctx.collection("users").doc(ALICE_UID).collection("config").doc("main").update({
+      restaurantName: "Hacked", updatedAt: pastTime(1000),
+    }));
+  }
+
+  // Chef can update cooking status, cannot verify payments
+  await assertSucceeds(chef.collection("users").doc(ALICE_UID).collection("orders").doc("o1").update({
+    orderStatus: "COOKING", chefAlertAcknowledged: true, updatedAt: pastTime(1000),
+  }));
+  await assertFails(chef.collection("users").doc(ALICE_UID).collection("orders").doc("o1").update({
+    paymentStatus: "VERIFIED", updatedAt: pastTime(1000),
+  }));
+
+  // Biller can verify payments
+  await assertSucceeds(biller.collection("users").doc(ALICE_UID).collection("orders").doc("o1").update({
+    paymentStatus: "VERIFIED", orderStatus: "SENT_TO_CHEF", billerNote: "Cleared", updatedAt: pastTime(1000),
+  }));
+
+  // Customer can place PENDING order, cannot place pre-VERIFIED order, cannot verify payment
+  await assertSucceeds(cust.collection("users").doc(ALICE_UID).collection("orders").doc("cust_ok").set(
+    sampleOrder(ALICE_UID, pastTime(2000))
+  ));
+  await assertFails(cust.collection("users").doc(ALICE_UID).collection("orders").doc("cust_bad").set({
+    ...sampleOrder(ALICE_UID, pastTime(2000)),
+    paymentStatus: "VERIFIED",
+    orderStatus: "SENT_TO_CHEF",
+  }));
+  await assertFails(cust.collection("users").doc(ALICE_UID).collection("orders").doc("cust_ok").update({
+    orderStatus: "READY", updatedAt: pastTime(1000),
+  }));
+
+  // Owner revokes Chef -> Chef immediately loses access
+  await assertSucceeds(alice.collection("users").doc(ALICE_UID).collection("members").doc(CHEF_UID).update({
+    active: false, updatedAt: pastTime(500),
+  }));
+  await assertFails(chef.collection("users").doc(ALICE_UID).collection("orders").get());
+});
+

@@ -56,12 +56,21 @@ class FirestoreAnnaRepository(
     private val db: FirebaseFirestore,
     val aiRepository: AiRepository,
     private val auth: FirebaseAuth = Firebase.auth,
+    private val workspaceIdOverride: String? = null,
+    val isOwnerWorkspace: Boolean = true,
 ) {
     private val estimate = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
 
-    private fun requireUserId(): String =
-        auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+    private fun requireUserId(): String {
+        val signedIn = auth.currentUser?.uid?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Please sign in with Google to access ThaliDesk cloud data.")
+        return workspaceIdOverride?.takeIf { it.isNotBlank() } ?: signedIn
+    }
+
+    private fun activeRestaurantIdOrNull(): String? {
+        val signedIn = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return null
+        return workspaceIdOverride?.takeIf { it.isNotBlank() } ?: signedIn
+    }
 
     private fun userRoot(uid: String) = db.collection("users").document(uid)
     private fun configDoc(uid: String) = userRoot(uid).collection("config").document(CONFIG_DOC_ID)
@@ -138,6 +147,7 @@ class FirestoreAnnaRepository(
     }
 
     fun observeMenuChangeLogs(onError: (String) -> Unit): Flow<List<MenuChangeLogEntity>> {
+        if (!isOwnerWorkspace) return kotlinx.coroutines.flow.flowOf(emptyList())
         val uid = requireUserId()
         val path = "users/$uid/menuLogs"
         return logsCol(uid)
@@ -150,6 +160,7 @@ class FirestoreAnnaRepository(
     }
 
     fun observeOwnerSubscriptionAlerts(onError: (String) -> Unit): Flow<List<OwnerSubscriptionAlertEntity>> {
+        if (!isOwnerWorkspace) return kotlinx.coroutines.flow.flowOf(emptyList())
         val uid = requireUserId()
         val path = "users/$uid/ownerAlerts"
         return ownerAlertsCol(uid)
@@ -162,6 +173,7 @@ class FirestoreAnnaRepository(
     }
 
     fun observeSubscriptionPayments(onError: (String) -> Unit): Flow<List<SubscriptionPaymentLogEntity>> {
+        if (!isOwnerWorkspace) return kotlinx.coroutines.flow.flowOf(emptyList())
         val uid = requireUserId()
         val path = "users/$uid/subscriptionPayments"
         return paymentsCol(uid)
@@ -174,6 +186,7 @@ class FirestoreAnnaRepository(
     }
 
     suspend fun ensureSeeded(): Result<Unit> {
+        if (!isOwnerWorkspace) return Result.success(Unit)
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
         val path = "users/$uid/config/$CONFIG_DOC_ID"
         return try {
@@ -190,8 +203,8 @@ class FirestoreAnnaRepository(
                 mapOf(
                     "userId" to uid,
                     "ownerName" to displayName,
-                    "ownerMobile" to "9845012345",
-                    "otpVerified" to true,
+                    "ownerMobile" to "",
+                    "otpVerified" to false,
                     "restaurantName" to "Dakshin Spice House",
                     "restaurantAddress" to "42 MG Road, Indiranagar, Bengaluru 560038",
                     "totalTables" to 12,
@@ -423,7 +436,7 @@ class FirestoreAnnaRepository(
                     "subtotal" to 500.0,
                     "gstAmount" to 25.0,
                     "totalAmount" to 525.0,
-                    "paymentMethod" to PaymentMethod.APPLE_PAY_PASS.name,
+                    "paymentMethod" to PaymentMethod.PAYTM_UPI.name,
                     "utrReference" to "634588773190",
                     "claimedAmount" to 525.0,
                     "paymentStatus" to PaymentStatus.VERIFIED.name,
@@ -505,7 +518,7 @@ class FirestoreAnnaRepository(
         gstRatePercent: Double,
         existingOrders: List<OrderEntity>,
     ): Result<OrderEntity> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
+        val uid = activeRestaurantIdOrNull() ?: return Result.failure(IllegalStateException("Not signed in."))
         val path = "users/$uid/orders"
         return try {
             val now = System.currentTimeMillis()
@@ -607,7 +620,7 @@ class FirestoreAnnaRepository(
     }
 
     suspend fun billerConfirmOrder(order: OrderEntity, note: String): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
+        val uid = activeRestaurantIdOrNull() ?: return Result.failure(IllegalStateException("Not signed in."))
         val path = "users/$uid/orders/${order.id}"
         return try {
             val batch = db.batch()
@@ -644,7 +657,7 @@ class FirestoreAnnaRepository(
     }
 
     suspend fun billerRejectFakeOrPrank(order: OrderEntity, isPrank: Boolean, note: String): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
+        val uid = activeRestaurantIdOrNull() ?: return Result.failure(IllegalStateException("Not signed in."))
         val path = "users/$uid/orders/${order.id}"
         return try {
             val reason = note.trim().ifBlank {
@@ -683,7 +696,7 @@ class FirestoreAnnaRepository(
     }
 
     suspend fun chefStartCooking(order: OrderEntity): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
+        val uid = activeRestaurantIdOrNull() ?: return Result.failure(IllegalStateException("Not signed in."))
         val path = "users/$uid/orders/${order.id}"
         return try {
             ordersCol(uid).document(order.id).update(
@@ -702,7 +715,7 @@ class FirestoreAnnaRepository(
     }
 
     suspend fun chefAcknowledgeAlert(orderId: String): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
+        val uid = activeRestaurantIdOrNull() ?: return Result.failure(IllegalStateException("Not signed in."))
         val path = "users/$uid/orders/$orderId"
         return try {
             ordersCol(uid).document(orderId).update(
@@ -720,7 +733,7 @@ class FirestoreAnnaRepository(
     }
 
     suspend fun chefMarkReadyAndNotify(order: OrderEntity, message: String): Result<CustomerNotificationEntity> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
+        val uid = activeRestaurantIdOrNull() ?: return Result.failure(IllegalStateException("Not signed in."))
         val path = "users/$uid/orders/${order.id}"
         return try {
             val finalMsg = message.trim().ifBlank {
@@ -772,7 +785,7 @@ class FirestoreAnnaRepository(
     }
 
     suspend fun markOrderServed(order: OrderEntity): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
+        val uid = activeRestaurantIdOrNull() ?: return Result.failure(IllegalStateException("Not signed in."))
         val path = "users/$uid/orders/${order.id}"
         return try {
             ordersCol(uid).document(order.id).update(
@@ -790,7 +803,7 @@ class FirestoreAnnaRepository(
     }
 
     suspend fun markNotificationsRead(): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
+        val uid = activeRestaurantIdOrNull() ?: return Result.failure(IllegalStateException("Not signed in."))
         val path = "users/$uid/notifications"
         return try {
             val unread = notifsCol(uid).whereEqualTo("readFlag", false).get().await()
@@ -808,6 +821,27 @@ class FirestoreAnnaRepository(
         }
     }
 
+    suspend fun updateOwnerPhoneVerified(mobile10Digits: String): Result<Unit> {
+        if (!isOwnerWorkspace) return Result.failure(IllegalStateException("Only the restaurant owner can update phone verification."))
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
+        val path = "users/$uid/config/$CONFIG_DOC_ID"
+        return try {
+            val digits = mobile10Digits.filter { it.isDigit() }.takeLast(10)
+            configDoc(uid).update(
+                mapOf(
+                    "ownerMobile" to digits,
+                    "otpVerified" to true,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(handleFirestoreError(e, OperationType.UPDATE, path), e))
+        }
+    }
+
     suspend fun submitDishRating(
         orderId: String,
         menuItemId: String,
@@ -816,7 +850,7 @@ class FirestoreAnnaRepository(
         stars: Int,
         comment: String,
     ): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
+        val uid = activeRestaurantIdOrNull() ?: return Result.failure(IllegalStateException("Not signed in."))
         val path = "users/$uid/ratings"
         return try {
             val clampedStars = stars.coerceIn(1, 5)
@@ -835,23 +869,29 @@ class FirestoreAnnaRepository(
                 )
             )
             if (menuItemId.isNotBlank()) {
-                batch.update(
-                    menuCol(uid).document(menuItemId),
-                    mapOf(
-                        "ratingSum" to FieldValue.increment(clampedStars.toDouble()),
-                        "ratingCount" to FieldValue.increment(1L),
-                        "updatedAt" to FieldValue.serverTimestamp(),
+                val menuRef = menuCol(uid).document(menuItemId)
+                if (menuRef.get().await().exists()) {
+                    batch.update(
+                        menuRef,
+                        mapOf(
+                            "ratingSum" to FieldValue.increment(clampedStars.toDouble()),
+                            "ratingCount" to FieldValue.increment(1L),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
                     )
-                )
+                }
             }
             if (orderId.isNotBlank()) {
-                batch.update(
-                    ordersCol(uid).document(orderId),
-                    mapOf(
-                        "rated" to true,
-                        "updatedAt" to FieldValue.serverTimestamp(),
+                val orderRef = ordersCol(uid).document(orderId)
+                if (orderRef.get().await().exists()) {
+                    batch.update(
+                        orderRef,
+                        mapOf(
+                            "rated" to true,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
                     )
-                )
+                }
             }
             batch.commit().await()
             Result.success(Unit)
@@ -1069,6 +1109,7 @@ class FirestoreAnnaRepository(
         plan: SubscriptionPlan,
         paymentReference: String,
         autoRenew: Boolean,
+        purchaseTimeMillis: Long? = null,
     ): Result<OwnerSubscriptionAlertEntity> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
         val path = "users/$uid/subscriptionPayments"
@@ -1076,21 +1117,26 @@ class FirestoreAnnaRepository(
             val now = System.currentTimeMillis()
             val dayMs = 24L * 60L * 60L * 1000L
             val config = configDoc(uid).get().await().toObject(RestaurantConfigDoc::class.java, estimate)
-            val baseStart = if (config != null && config.subscriptionExpiryMillis > now) {
-                config.subscriptionExpiryMillis
+            val newExpiry = if (purchaseTimeMillis != null && purchaseTimeMillis > 0L) {
+                purchaseTimeMillis + plan.durationDays.toLong() * dayMs
             } else {
-                now
+                val baseStart = if (config != null && config.subscriptionExpiryMillis > now) {
+                    config.subscriptionExpiryMillis
+                } else {
+                    now
+                }
+                baseStart + plan.durationDays.toLong() * dayMs
             }
-            val newExpiry = baseStart + plan.durationDays.toLong() * dayMs
-            val ref = paymentReference.trim().ifBlank { "SUB-${Random.nextLong(100000000000L, 999999999999L)}" }.take(80)
+            val startMillis = purchaseTimeMillis?.takeIf { it > 0L } ?: now
+            val ref = paymentReference.trim().ifBlank { "GP-${Random.nextLong(100000000000L, 999999999999L)}" }.take(80)
             val gst = plan.priceRupees * 0.18
             val total = plan.priceRupees + gst
             val ownerName = config?.ownerName?.take(120) ?: "Restaurant Owner"
 
             val unreadAlerts = ownerAlertsCol(uid).whereEqualTo("readFlag", false).get().await()
             val alertRef = ownerAlertsCol(uid).document()
-            val alertTitle = "${plan.title} Activated"
-            val alertMessage = "Owner-only confirmation: ${plan.title} (${plan.billingLabel}, total ${SecurityValidators.formatRupees(total)} incl. 18% GST) active for ${plan.durationDays} days. Ref: $ref."
+            val alertTitle = "${plan.title} Verified via Google Play"
+            val alertMessage = "Owner-only confirmation: ${plan.title} (${plan.billingLabel}, auto-renew ${if (autoRenew) "ON" else "OFF"}) synced with Google Play. Order ID: $ref."
 
             val batch = db.batch()
             if (config != null) {
@@ -1098,7 +1144,7 @@ class FirestoreAnnaRepository(
                     configDoc(uid),
                     mapOf(
                         "subscriptionPlan" to plan.name,
-                        "subscriptionStartMillis" to now,
+                        "subscriptionStartMillis" to startMillis,
                         "subscriptionExpiryMillis" to newExpiry,
                         "subscriptionAutoRenew" to autoRenew,
                         "lastSubscriptionRef" to ref,

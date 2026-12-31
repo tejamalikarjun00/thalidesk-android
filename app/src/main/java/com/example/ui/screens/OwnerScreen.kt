@@ -28,7 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.CardMembership
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.RestaurantMenu
 import androidx.compose.material.icons.filled.Security
@@ -40,6 +40,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -54,24 +55,34 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.billing.PlayBillingState
+import com.example.data.firebase.PhoneAuthHelper
+import com.example.data.firebase.RestaurantInviteDoc
+import com.example.data.firebase.RestaurantMemberDoc
+import com.example.data.firebase.SmsOtpSendEvent
 import com.example.data.local.MenuItemEntity
 import com.example.data.model.SubscriptionPlan
+import com.example.data.model.UserRole
 import com.example.data.util.SecurityValidators
 import com.example.ui.AnnaDashboardSnapshot
 import com.example.ui.AnnaUiState
 import com.example.ui.components.DeterministicQrCode
+import com.example.ui.theme.AlertContainer
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.BrassGold
 import com.example.ui.theme.CardamomDeep
@@ -79,16 +90,24 @@ import com.example.ui.theme.JetBrainsMonoFont
 import com.example.ui.theme.SaffronPrimary
 import com.example.ui.theme.VerifiedContainer
 import com.example.ui.theme.VerifiedEmerald
+import com.google.firebase.auth.PhoneAuthProvider
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OwnerScreen(
     uiState: AnnaUiState,
     snapshot: AnnaDashboardSnapshot,
+    invites: List<RestaurantInviteDoc>,
+    members: List<RestaurantMemberDoc>,
     onBackToHub: () -> Unit,
-    onSendOtp: (String) -> Unit,
-    onVerifyOtp: (String) -> Boolean,
-    onUnlockOwnerDemo: () -> Unit,
+    onPhoneVerified: (String) -> Unit,
+    onGenerateInvite: (UserRole) -> Unit,
+    onToggleInviteActive: (String, Boolean) -> Unit,
+    onDeleteInvite: (String) -> Unit,
+    onToggleMemberActive: (String, Boolean) -> Unit,
+    onRemoveMember: (String) -> Unit,
     onSaveSetup: (
         ownerName: String,
         ownerMobile: String,
@@ -116,14 +135,17 @@ fun OwnerScreen(
     ) -> Unit,
     onRemoveMenuItemMonthly: (MenuItemEntity) -> Unit,
     onToggleAvailability: (MenuItemEntity) -> Unit,
-    onSubscribeOrRenew: (SubscriptionPlan, String, Boolean) -> Unit,
+    billingState: PlayBillingState,
+    onLaunchPlaySubscription: (SubscriptionPlan) -> Unit,
+    onRestorePurchases: () -> Unit,
+    onManageInPlayStore: (String?) -> Unit,
+    onRefreshBilling: () -> Unit,
     onToggleAutoRenew: (Boolean) -> Unit,
-    onSimulateSubscriptionAlert: (Int) -> Unit,
     onMarkSubscriptionAlertsRead: () -> Unit,
 ) {
     BackHandler { onBackToHub() }
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0=Menu, 1=Plan (Owner-only), 2=Setup, 3=QRs
+    var selectedTab by remember { mutableIntStateOf(0) } // 0=Menu, 1=Plan, 2=Team, 3=Setup, 4=QRs
 
     Scaffold(
         topBar = {
@@ -181,13 +203,20 @@ fun OwnerScreen(
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
+                    icon = { Icon(Icons.Default.Group, contentDescription = "Staff Team & Invites") },
+                    label = { Text("Team") },
+                    modifier = Modifier.testTag("owner_tab_team"),
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
                     icon = { Icon(Icons.Default.Storefront, contentDescription = "Setup") },
                     label = { Text("Setup") },
                     modifier = Modifier.testTag("owner_tab_setup"),
                 )
                 NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
+                    selected = selectedTab == 4,
+                    onClick = { selectedTab = 4 },
                     icon = { Icon(Icons.Default.QrCode2, contentDescription = "Table QRs") },
                     label = { Text("QRs") },
                     modifier = Modifier.testTag("owner_tab_qrs"),
@@ -200,12 +229,9 @@ fun OwnerScreen(
             contentAlignment = Alignment.TopCenter,
         ) {
             if (!uiState.ownerAuthenticated) {
-                OwnerOtpLoginCard(
-                    defaultMobile = snapshot.config?.ownerMobile ?: "9845012345",
-                    otpSentCode = uiState.ownerOtpSentCode,
-                    onSendOtp = onSendOtp,
-                    onVerifyOtp = onVerifyOtp,
-                    onQuickContinue = onUnlockOwnerDemo,
+                OwnerSmsOtpLoginCard(
+                    defaultMobile = snapshot.config?.ownerMobile.orEmpty(),
+                    onPhoneVerified = onPhoneVerified,
                 )
             } else {
                 when (selectedTab) {
@@ -217,16 +243,29 @@ fun OwnerScreen(
                     )
                     1 -> OwnerSubscriptionTab(
                         snapshot = snapshot,
-                        onSubscribeOrRenew = onSubscribeOrRenew,
+                        billingState = billingState,
+                        onLaunchPlaySubscription = onLaunchPlaySubscription,
+                        onRestorePurchases = onRestorePurchases,
+                        onManageInPlayStore = onManageInPlayStore,
+                        onRefreshBilling = onRefreshBilling,
                         onToggleAutoRenew = onToggleAutoRenew,
-                        onSimulateAlert = onSimulateSubscriptionAlert,
                         onMarkAlertsRead = onMarkSubscriptionAlertsRead,
                     )
-                    2 -> OwnerSetupFormTab(
+                    2 -> OwnerTeamTab(
+                        restaurantName = snapshot.config?.restaurantName ?: "ThaliDesk Restaurant",
+                        invites = invites,
+                        members = members,
+                        onGenerateInvite = onGenerateInvite,
+                        onToggleInviteActive = onToggleInviteActive,
+                        onDeleteInvite = onDeleteInvite,
+                        onToggleMemberActive = onToggleMemberActive,
+                        onRemoveMember = onRemoveMember,
+                    )
+                    3 -> OwnerSetupFormTab(
                         snapshot = snapshot,
                         onSaveSetup = onSaveSetup,
                     )
-                    3 -> OwnerTableQrKitTab(
+                    4 -> OwnerTableQrKitTab(
                         restaurantName = snapshot.config?.restaurantName ?: "Dakshin Spice House",
                         totalTables = snapshot.config?.totalTables ?: 12,
                     )
@@ -237,15 +276,80 @@ fun OwnerScreen(
 }
 
 @Composable
-private fun OwnerOtpLoginCard(
+private fun OwnerSmsOtpLoginCard(
     defaultMobile: String,
-    otpSentCode: String?,
-    onSendOtp: (String) -> Unit,
-    onVerifyOtp: (String) -> Boolean,
-    onQuickContinue: () -> Unit,
+    onPhoneVerified: (String) -> Unit,
 ) {
-    var mobile by remember(defaultMobile) { mutableStateOf(defaultMobile) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var mobile by remember(defaultMobile) { mutableStateOf(defaultMobile.filter { it.isDigit() }.takeLast(10)) }
     var enteredOtp by remember { mutableStateOf("") }
+    var verificationId by remember { mutableStateOf<String?>(null) }
+    var resendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
+    var isSending by remember { mutableStateOf(false) }
+    var isVerifying by remember { mutableStateOf(false) }
+    var resendCountdown by remember { mutableIntStateOf(0) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(resendCountdown) {
+        if (resendCountdown > 0) {
+            delay(1000L)
+            resendCountdown -= 1
+        }
+    }
+
+    fun triggerSendSms(isResend: Boolean) {
+        val clean = mobile.filter { it.isDigit() }.takeLast(10)
+        if (!SecurityValidators.isValidMobile(clean)) {
+            errorMessage = "Enter a valid 10-digit Indian mobile number."
+            return
+        }
+        val activity = context.findActivity()
+        if (activity == null) {
+            errorMessage = "Unable to start SMS verification from this screen."
+            return
+        }
+        isSending = true
+        errorMessage = null
+        statusMessage = if (isResend) "Resending SMS OTP to +91 $clean…" else "Sending SMS OTP to +91 $clean…"
+        val targetE164 = PhoneAuthHelper.formatIndianE164(clean)
+
+        PhoneAuthHelper.sendSmsOtp(
+            activity = activity,
+            mobile10Digits = clean,
+            resendToken = if (isResend) resendToken else null,
+        ) { event ->
+            isSending = false
+            when (event) {
+                is SmsOtpSendEvent.CodeSent -> {
+                    verificationId = event.verificationId
+                    resendToken = event.resendToken
+                    resendCountdown = 60
+                    statusMessage = "6-digit SMS OTP sent to +91 $clean."
+                }
+                is SmsOtpSendEvent.AutoVerified -> {
+                    statusMessage = "SMS verified automatically. Confirming with Firebase…"
+                    isVerifying = true
+                    scope.launch {
+                        PhoneAuthHelper.verifyAndAttachPhone(event.credential, targetE164)
+                            .onSuccess { verifiedPhone ->
+                                isVerifying = false
+                                onPhoneVerified(verifiedPhone)
+                            }
+                            .onFailure { e ->
+                                isVerifying = false
+                                errorMessage = e.message ?: "Phone verification failed."
+                            }
+                    }
+                }
+                is SmsOtpSendEvent.Failed -> {
+                    statusMessage = null
+                    errorMessage = event.message
+                }
+            }
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.widthIn(max = 520.dp).fillMaxSize(),
@@ -273,16 +377,20 @@ private fun OwnerOtpLoginCard(
                             modifier = Modifier.padding(12.dp).size(26.dp),
                         )
                     }
-                    Text("Owner Mobile OTP Login", style = MaterialTheme.typography.headlineSmall)
+                    Text("Owner SMS OTP Verification", style = MaterialTheme.typography.headlineSmall)
                     Text(
-                        text = "Verify the restaurant owner's mobile number to edit FSSAI, GST, UPI/bank details, and the monthly menu window.",
+                        text = "Verify your mobile number via real Firebase SMS OTP before editing FSSAI, GST, bank/UPI details, invite codes, or the monthly menu.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
                     OutlinedTextField(
                         value = mobile,
-                        onValueChange = { if (it.length <= 10) mobile = it.filter { ch -> ch.isDigit() } },
+                        onValueChange = {
+                            if (it.length <= 10) mobile = it.filter { ch -> ch.isDigit() }
+                            errorMessage = null
+                        },
+                        enabled = !isSending && !isVerifying,
                         label = { Text("Owner Mobile Number (10 digits)") },
                         prefix = { Text("+91 ") },
                         singleLine = true,
@@ -290,68 +398,123 @@ private fun OwnerOtpLoginCard(
                         modifier = Modifier.fillMaxWidth().testTag("owner_mobile_input"),
                     )
 
-                    if (otpSentCode == null) {
+                    statusMessage?.let { msg ->
+                        Surface(
+                            color = VerifiedContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = VerifiedEmerald,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                    }
+
+                    errorMessage?.let { err ->
+                        Surface(
+                            color = AlertContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AlertCrimson,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                    }
+
+                    if (verificationId == null) {
                         Button(
-                            onClick = { onSendOtp(mobile) },
+                            onClick = { triggerSendSms(isResend = false) },
+                            enabled = !isSending && !isVerifying,
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = CardamomDeep),
                             modifier = Modifier.fillMaxWidth().height(50.dp).testTag("owner_send_otp_button"),
                         ) {
-                            Text("Send Verification OTP")
-                        }
-                    } else {
-                        Surface(
-                            color = MaterialTheme.colorScheme.tertiaryContainer,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    text = "Demo OTP: $otpSentCode",
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontFamily = JetBrainsMonoFont,
-                                        fontWeight = FontWeight.Bold,
-                                    ),
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                )
-                                Text(
-                                    text = "Local verification mode (no external SMS gateway configured).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                )
+                            if (isSending) {
+                                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Sending SMS OTP…")
+                            } else {
+                                Text("Send Real SMS OTP")
                             }
                         }
-
+                    } else {
                         OutlinedTextField(
                             value = enteredOtp,
-                            onValueChange = { if (it.length <= 6) enteredOtp = it.filter { ch -> ch.isDigit() } },
-                            label = { Text("Enter 6-Digit OTP") },
+                            onValueChange = {
+                                if (it.length <= 6) enteredOtp = it.filter { ch -> ch.isDigit() }
+                                errorMessage = null
+                            },
+                            enabled = !isVerifying,
+                            label = { Text("Enter 6-Digit SMS OTP") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                             modifier = Modifier.fillMaxWidth().testTag("owner_otp_input"),
                         )
 
                         Button(
-                            onClick = { onVerifyOtp(enteredOtp) },
+                            onClick = {
+                                val vId = verificationId ?: return@Button
+                                if (enteredOtp.length != 6) {
+                                    errorMessage = "Enter the 6-digit SMS code sent to +91 $mobile."
+                                    return@Button
+                                }
+                                isVerifying = true
+                                errorMessage = null
+                                val targetE164 = PhoneAuthHelper.formatIndianE164(mobile)
+                                val credential = PhoneAuthHelper.credentialFromCode(vId, enteredOtp)
+                                scope.launch {
+                                    PhoneAuthHelper.verifyAndAttachPhone(credential, targetE164)
+                                        .onSuccess { verifiedPhone ->
+                                            isVerifying = false
+                                            onPhoneVerified(verifiedPhone)
+                                        }
+                                        .onFailure { e ->
+                                            isVerifying = false
+                                            errorMessage = e.message ?: "Incorrect OTP code."
+                                        }
+                                }
+                            },
+                            enabled = !isVerifying && !isSending,
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = VerifiedEmerald),
                             modifier = Modifier.fillMaxWidth().height(50.dp).testTag("owner_verify_otp_button"),
                         ) {
-                            Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Verify & Open Console")
+                            if (isVerifying) {
+                                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Verifying…")
+                            } else {
+                                Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Verify & Open Console")
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = { triggerSendSms(isResend = true) },
+                            enabled = resendCountdown == 0 && !isSending && !isVerifying,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("owner_resend_otp_button"),
+                        ) {
+                            Text(
+                                if (resendCountdown > 0) "Resend OTP in ${resendCountdown}s"
+                                else "Resend SMS OTP"
+                            )
                         }
                     }
 
-                    OutlinedButton(
-                        onClick = onQuickContinue,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("owner_quick_enter_button"),
-                    ) {
-                        Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Use Verified Owner Profile")
-                    }
+                    Text(
+                        text = "Powered by Firebase Phone Authentication. Enable Phone sign-in in Firebase Console (with SHA-1 & SHA-256 registered) to receive live SMS messages.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }

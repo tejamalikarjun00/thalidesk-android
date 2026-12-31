@@ -108,7 +108,7 @@ fun QrScannerOverlay(
         label = "scan_line_y",
     )
 
-    val tables = remember(totalTables) { (1..totalTables.coerceIn(1, 20)).toList() }
+    val tables = remember(totalTables) { (1..totalTables.coerceIn(1, 100)).toList() }
 
     Box(
         modifier = Modifier

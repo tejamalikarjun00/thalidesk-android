@@ -288,3 +288,44 @@ data class SubscriptionPaymentLogDoc(
         createdAt = createdAt?.toDate()?.time ?: System.currentTimeMillis(),
     )
 }
+
+@Keep
+@IgnoreExtraProperties
+data class RestaurantInviteDoc(
+    @DocumentId val code: String = "",
+    val restaurantId: String = "",
+    val restaurantName: String = "",
+    val role: String = "CHEF",
+    val createdBy: String = "",
+    val active: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class RestaurantMemberDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val restaurantId: String = "",
+    val role: String = "CUSTOMER",
+    val displayName: String = "",
+    val email: String = "",
+    val inviteCode: String = "",
+    val active: Boolean = true,
+    @ServerTimestamp val joinedAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class UserWorkspaceProfileDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val activeRestaurantId: String = "",
+    val activeRole: String = "OWNER",
+    val activeRestaurantName: String = "",
+    val inviteCodeUsed: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+

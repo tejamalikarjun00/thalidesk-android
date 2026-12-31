@@ -30,7 +30,7 @@ enum class PaymentMethod(val label: String, val shortCode: String) {
     UPI("UPI Instant", "UPI"),
     GPAY_UPI("Google Pay", "GPay"),
     PHONEPE_UPI("PhonePe", "PhonePe"),
-    APPLE_PAY_PASS("Apple Pay Pass", "Pay"),
+    PAYTM_UPI("Paytm UPI", "Paytm"),
 }
 
 enum class MenuCategory(val label: String) {
@@ -42,6 +42,7 @@ enum class MenuCategory(val label: String) {
 }
 
 enum class SubscriptionPlan(
+    val productId: String,
     val title: String,
     val durationDays: Int,
     val priceRupees: Double,
@@ -49,6 +50,7 @@ enum class SubscriptionPlan(
     val badgeText: String?,
 ) {
     MONTHLY(
+        productId = "thalidesk_monthly",
         title = "Monthly Plan",
         durationDays = 30,
         priceRupees = 999.0,
@@ -56,6 +58,7 @@ enum class SubscriptionPlan(
         badgeText = null,
     ),
     THREE_MONTHS(
+        productId = "thalidesk_quarterly",
         title = "3-Month Package",
         durationDays = 90,
         priceRupees = 2499.0,
@@ -66,6 +69,9 @@ enum class SubscriptionPlan(
     companion object {
         fun fromStored(raw: String?): SubscriptionPlan =
             entries.firstOrNull { it.name == raw } ?: MONTHLY
+
+        fun fromProductId(productId: String): SubscriptionPlan? =
+            entries.firstOrNull { it.productId == productId }
     }
 }
 

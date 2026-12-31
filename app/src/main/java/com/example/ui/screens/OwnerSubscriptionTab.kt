@@ -21,22 +21,25 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CardMembership
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Receipt
-import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -52,7 +55,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import com.example.data.billing.PlayBillingConnectionStatus
+import com.example.data.billing.PlayBillingState
 import com.example.data.model.SubscriptionPlan
 import com.example.data.model.SubscriptionStatus
 import com.example.data.util.SecurityValidators
@@ -70,14 +74,16 @@ import com.example.ui.theme.WarningContainer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.random.Random
 
 @Composable
 fun OwnerSubscriptionTab(
     snapshot: AnnaDashboardSnapshot,
-    onSubscribeOrRenew: (SubscriptionPlan, String, Boolean) -> Unit,
+    billingState: PlayBillingState,
+    onLaunchPlaySubscription: (SubscriptionPlan) -> Unit,
+    onRestorePurchases: () -> Unit,
+    onManageInPlayStore: (String?) -> Unit,
+    onRefreshBilling: () -> Unit,
     onToggleAutoRenew: (Boolean) -> Unit,
-    onSimulateAlert: (Int) -> Unit,
     onMarkAlertsRead: () -> Unit,
 ) {
     val sub = snapshot.subscriptionState
@@ -86,7 +92,9 @@ fun OwnerSubscriptionTab(
     val expiryLabel = remember(sub.expiryMillis) { dateFormatter.format(Date(sub.expiryMillis)) }
 
     var selectedPlan by remember(sub.plan) { mutableStateOf(sub.plan) }
-    var checkoutPlan by remember { mutableStateOf<SubscriptionPlan?>(null) }
+    val activePlaySub = billingState.activeSubscription
+    val isPlayProductReady = selectedPlan in billingState.availablePlans
+    val isBusy = billingState.isLaunchingPurchase || billingState.isRestoring || billingState.isLoadingProducts
 
     val (statusBg, statusFg, headerColor) = when (sub.status) {
         SubscriptionStatus.ACTIVE -> Triple(VerifiedContainer, VerifiedEmerald, CardamomDeep)
@@ -122,6 +130,95 @@ fun OwnerSubscriptionTab(
             }
         }
 
+        // Google Play Billing Live Connection & Status Card
+        item {
+            val (connBg, connFg, connLabel) = when (billingState.connectionStatus) {
+                PlayBillingConnectionStatus.READY -> {
+                    if (billingState.availablePlans.isNotEmpty()) {
+                        Triple(VerifiedContainer, VerifiedEmerald, "Google Play Connected")
+                    } else {
+                        Triple(WarningContainer, WarningAmber, "Play Console Setup Needed")
+                    }
+                }
+                PlayBillingConnectionStatus.CONNECTING -> Triple(
+                    MaterialTheme.colorScheme.surfaceVariant,
+                    CardamomDeep,
+                    "Connecting to Google Play…",
+                )
+                PlayBillingConnectionStatus.UNAVAILABLE,
+                PlayBillingConnectionStatus.ERROR -> Triple(AlertContainer, AlertCrimson, "Google Play Unavailable")
+                PlayBillingConnectionStatus.IDLE -> Triple(
+                    MaterialTheme.colorScheme.surfaceVariant,
+                    MaterialTheme.colorScheme.onSurfaceVariant,
+                    "Google Play Ready",
+                )
+            }
+
+            Surface(
+                color = connBg.copy(alpha = 0.85f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, connFg.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth().testTag("play_billing_status_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (billingState.connectionStatus == PlayBillingConnectionStatus.READY) {
+                                    Icons.Default.CloudDone
+                                } else {
+                                    Icons.Default.Warning
+                                },
+                                contentDescription = null,
+                                tint = connFg,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = connLabel,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = connFg,
+                            )
+                        }
+                        TextButton(
+                            onClick = onRefreshBilling,
+                            enabled = !isBusy,
+                            modifier = Modifier.testTag("play_billing_refresh_button"),
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Refresh")
+                        }
+                    }
+
+                    billingState.statusMessage?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (billingState.isError) AlertCrimson else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+
+                    if (billingState.hasPendingPurchase) {
+                        Text(
+                            text = "A Google Play payment is pending confirmation. Your subscription unlocks automatically once cleared.",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = WarningAmber,
+                        )
+                    }
+                }
+            }
+        }
+
         // Current Active Subscription Card
         item {
             Card(
@@ -152,10 +249,17 @@ fun OwnerSubscriptionTab(
                                 color = headerColor,
                             )
                             Text(
-                                text = sub.plan.billingLabel,
+                                text = billingState.formattedPricesByPlan[sub.plan] ?: sub.plan.billingLabel,
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFont),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            activePlaySub?.let { playSub ->
+                                Text(
+                                    text = "Play Order: ${playSub.orderId} · Auto-renew ${if (playSub.isAutoRenewing) "ON" else "OFF"}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                                    color = VerifiedEmerald,
+                                )
+                            }
                         }
                         Surface(color = statusBg, shape = RoundedCornerShape(50)) {
                             Text(
@@ -227,9 +331,9 @@ fun OwnerSubscriptionTab(
 
         // Choose Package Section: Monthly vs 3-Month
         item {
-            Text("Choose or Renew Package", style = MaterialTheme.typography.titleLarge)
+            Text("Subscribe via Google Play", style = MaterialTheme.typography.titleLarge)
             Text(
-                "Paid by the restaurant owner only. Covers Customer, Chef, Biller, and Owner access.",
+                "Paid by the restaurant owner through Google Play Billing. Covers Customer, Chef, Biller, and Owner access.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -239,6 +343,8 @@ fun OwnerSubscriptionTab(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SubscriptionPlan.entries.forEach { plan ->
                     val isSelected = selectedPlan == plan
+                    val livePrice = billingState.formattedPricesByPlan[plan]
+                    val isLive = plan in billingState.availablePlans
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -277,6 +383,11 @@ fun OwnerSubscriptionTab(
                                     }
                                 }
                                 Text(
+                                    text = "Product ID: ${plan.productId}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                                    color = if (isLive) VerifiedEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
                                     text = "${plan.durationDays} days full access · Unlimited QR orders & fraud shield",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -284,7 +395,7 @@ fun OwnerSubscriptionTab(
                             }
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    text = "₹${plan.priceRupees.toInt()}",
+                                    text = livePrice?.substringBefore(" ") ?: "₹${plan.priceRupees.toInt()}",
                                     style = MaterialTheme.typography.titleLarge.copy(
                                         fontFamily = JetBrainsMonoFont,
                                         fontWeight = FontWeight.Bold,
@@ -296,56 +407,69 @@ fun OwnerSubscriptionTab(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                Text(
+                                    text = if (isLive) "Live price" else "Ref. price",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isLive) VerifiedEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                     }
                 }
 
                 Button(
-                    onClick = { checkoutPlan = selectedPlan },
+                    onClick = { onLaunchPlaySubscription(selectedPlan) },
+                    enabled = !isBusy,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = SaffronPrimary),
                     modifier = Modifier.fillMaxWidth().height(52.dp).testTag("owner_subscribe_button"),
                 ) {
-                    Icon(Icons.Default.CardMembership, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Activate / Renew ${selectedPlan.title} (${selectedPlan.billingLabel})")
-                }
-            }
-        }
-
-        // Test Owner-Only Alert Controls
-        item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Test Owner-Only Expiry Alerts", style = MaterialTheme.typography.labelLarge)
-                    Text(
-                        "Preview how alerts notify only the Owner console and private owner notification channel.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { onSimulateAlert(3) },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("owner_test_expiring_btn"),
-                        ) {
-                            Text("3 Days Left")
-                        }
-                        OutlinedButton(
-                            onClick = { onSimulateAlert(0) },
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, AlertCrimson),
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("owner_test_expired_btn"),
-                        ) {
-                            Text("Expired", color = AlertCrimson)
-                        }
+                    if (billingState.isLaunchingPurchase || billingState.isLoadingProducts) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Connecting to Google Play…")
+                    } else {
+                        Icon(Icons.Default.CardMembership, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        val priceLabel = billingState.formattedPricesByPlan[selectedPlan] ?: selectedPlan.billingLabel
+                        Text(
+                            if (isPlayProductReady) "Pay with Google Play ($priceLabel)"
+                            else "Open Google Play (${selectedPlan.title})"
+                        )
                     }
                 }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = onRestorePurchases,
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("owner_restore_purchases_button"),
+                    ) {
+                        Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Restore")
+                    }
+                    OutlinedButton(
+                        onClick = { onManageInPlayStore(activePlaySub?.plan?.productId ?: selectedPlan.productId) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("owner_manage_play_button"),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Manage in Play")
+                    }
+                }
+
+                Text(
+                    text = "Subscriptions renew automatically via Google Play unless canceled at least 24 hours before renewal in Play Store → Subscriptions. Server-side receipt verification is recommended before high-volume public launch.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 
@@ -435,7 +559,7 @@ fun OwnerSubscriptionTab(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("${receipt.planName} (${receipt.durationDays} days)", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "Ref ${receipt.referenceId} · ${SecurityValidators.formatTimeAgo(receipt.createdAt)}",
+                                "Order ${receipt.referenceId} · ${SecurityValidators.formatTimeAgo(receipt.createdAt)}",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -448,103 +572,6 @@ fun OwnerSubscriptionTab(
                             ),
                             color = VerifiedEmerald,
                         )
-                    }
-                }
-            }
-        }
-    }
-
-    checkoutPlan?.let { plan ->
-        SubscriptionCheckoutDialog(
-            plan = plan,
-            autoRenew = autoRenew,
-            onDismiss = { checkoutPlan = null },
-            onConfirmPay = { ref ->
-                checkoutPlan = null
-                onSubscribeOrRenew(plan, ref, autoRenew)
-            },
-        )
-    }
-}
-
-@Composable
-private fun SubscriptionCheckoutDialog(
-    plan: SubscriptionPlan,
-    autoRenew: Boolean,
-    onDismiss: () -> Unit,
-    onConfirmPay: (String) -> Unit,
-) {
-    val gst = plan.priceRupees * 0.18
-    val total = plan.priceRupees + gst
-    var reference by remember { mutableStateOf("SUB-${Random.nextLong(100000000000L, 999999999999L)}") }
-
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
-            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.Verified, contentDescription = null, tint = VerifiedEmerald)
-                    Text("Owner Subscription Checkout", style = MaterialTheme.typography.headlineSmall)
-                }
-                Text(
-                    "Local preview payment record (no live charge or gateway connected).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = WarningAmber,
-                )
-
-                Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("${plan.title} (${plan.durationDays} days)", style = MaterialTheme.typography.bodySmall)
-                            Text(SecurityValidators.formatRupees(plan.priceRupees), style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFont))
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("GST (18%)", style = MaterialTheme.typography.bodySmall)
-                            Text(SecurityValidators.formatRupees(gst), style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFont))
-                        }
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Total Payable", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                SecurityValidators.formatRupees(total),
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontFamily = JetBrainsMonoFont,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                                color = CardamomDeep,
-                            )
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = reference,
-                    onValueChange = { reference = it },
-                    label = { Text("UPI / Bank Payment Reference") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("subscription_ref_input"),
-                )
-
-                Text(
-                    text = if (autoRenew) "Renewal reminders will notify the Owner only." else "Auto-reminders are off.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f).height(48.dp),
-                    ) {
-                        Text("Cancel")
-                    }
-                    Button(
-                        onClick = { onConfirmPay(reference) },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = VerifiedEmerald),
-                        modifier = Modifier.weight(1.3f).height(48.dp).testTag("confirm_subscription_pay_button"),
-                    ) {
-                        Text("Confirm Plan")
                     }
                 }
             }

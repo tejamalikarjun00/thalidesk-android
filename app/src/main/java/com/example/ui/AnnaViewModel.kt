@@ -3,6 +3,9 @@ package com.example.ui
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.billing.ActivePlaySubscription
+import com.example.data.firebase.RestaurantInviteDoc
+import com.example.data.firebase.RestaurantMemberDoc
 import com.example.data.local.CustomerNotificationEntity
 import com.example.data.local.DishRatingEntity
 import com.example.data.local.MenuChangeLogEntity
@@ -23,8 +26,11 @@ import com.example.data.model.UserRole
 import com.example.data.model.computeSubscriptionState
 import com.example.data.repository.FirestoreAnnaRepository
 import com.example.data.repository.MonthlyMenuResult
+import com.example.data.repository.RestaurantTeamRepository
 import com.example.data.util.NotificationHelper
 import com.example.data.util.SecurityValidators
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +39,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.Calendar
 import kotlin.random.Random
 
 data class BannerMessage(
@@ -48,9 +55,9 @@ data class AnnaUiState(
     val activeTableNumber: Int? = null, // null until customer scans QR
     val selectedCategory: MenuCategory = MenuCategory.ALL,
     val cart: Map<String, Int> = emptyMap(),
-    val ownerOtpSentCode: String? = null,
     val ownerOtpVerified: Boolean = false,
     val ownerAuthenticated: Boolean = false,
+    val ownerVerifiedPhoneE164: String? = null,
     val banner: BannerMessage? = null,
     val statusToast: String? = null,
     val isAiPlaceholderMode: Boolean = false,
@@ -116,7 +123,17 @@ data class AnnaDashboardSnapshot(
         get() = notifications.count { !it.readFlag }
 
     val verifiedRevenueToday: Double
-        get() = orders.filter { it.paymentStatus == PaymentStatus.VERIFIED.name }.sumOf { it.totalAmount }
+        get() {
+            val startOfDay = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            return orders
+                .filter { it.paymentStatus == PaymentStatus.VERIFIED.name && it.createdAt >= startOfDay }
+                .sumOf { it.totalAmount }
+        }
 
     val monthlyLockState: MonthlyMenuLockState
         get() = SecurityValidators.computeMonthlyMenuLockState(
@@ -128,10 +145,20 @@ data class AnnaDashboardSnapshot(
 class AnnaViewModel(
     private val appContext: Context,
     private val repository: FirestoreAnnaRepository,
+    private val teamRepository: RestaurantTeamRepository? = null,
+    private val ownerUid: String = Firebase.auth.currentUser?.uid.orEmpty(),
+    val lockedStaffRole: UserRole? = null,
 ) : ViewModel() {
+
+    private val initialVerifiedPhone = if (repository.isOwnerWorkspace) {
+        Firebase.auth.currentUser?.phoneNumber?.takeIf { it.isNotBlank() }
+    } else null
 
     private val _uiState = MutableStateFlow(
         AnnaUiState(
+            ownerOtpVerified = initialVerifiedPhone != null,
+            ownerAuthenticated = initialVerifiedPhone != null,
+            ownerVerifiedPhoneE164 = initialVerifiedPhone,
             isAiPlaceholderMode = !repository.aiRepository.isLiveAiConnected,
             aiNoticeText = repository.aiRepository.noticeText,
         )
@@ -141,6 +168,22 @@ class AnnaViewModel(
     private val onStreamError: (String) -> Unit = { message ->
         showAlertBanner("Cloud Sync Issue", message)
     }
+
+    val invitesState: StateFlow<List<RestaurantInviteDoc>> =
+        if (repository.isOwnerWorkspace && teamRepository != null && ownerUid.isNotBlank()) {
+            teamRepository.observeRestaurantInvites(ownerUid, onStreamError)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        } else {
+            MutableStateFlow(emptyList())
+        }
+
+    val membersState: StateFlow<List<RestaurantMemberDoc>> =
+        if (repository.isOwnerWorkspace && teamRepository != null && ownerUid.isNotBlank()) {
+            teamRepository.observeRestaurantMembers(ownerUid, onStreamError)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        } else {
+            MutableStateFlow(emptyList())
+        }
 
     val dataState: StateFlow<AnnaDashboardSnapshot> = combine(
         repository.observeConfig(onStreamError),
@@ -171,14 +214,17 @@ class AnnaViewModel(
     init {
         viewModelScope.launch {
             NotificationHelper.ensureChannel(appContext)
-            repository.ensureSeeded().onFailure { e ->
-                showAlertBanner("Setup Issue", e.message ?: "Unable to initialize cloud restaurant profile.")
+            if (repository.isOwnerWorkspace) {
+                repository.ensureSeeded().onFailure { e ->
+                    showAlertBanner("Setup Issue", e.message ?: "Unable to initialize cloud restaurant profile.")
+                }
             }
         }
     }
 
     fun selectRole(role: UserRole?) {
-        _uiState.update { it.copy(currentRole = role, scannerMode = null, ratingTargetOrder = null) }
+        val safeRole = if (lockedStaffRole != null && role != null) lockedStaffRole else role
+        _uiState.update { it.copy(currentRole = safeRole, scannerMode = null, ratingTargetOrder = null) }
     }
 
     fun openScanner(mode: ScannerMode) {
@@ -439,45 +485,77 @@ class AnnaViewModel(
         }
     }
 
-    // Owner OTP & Setup Flow
-    fun sendOwnerOtp(mobile: String) {
-        if (!SecurityValidators.isValidMobile(mobile)) {
-            showToast("Enter a valid 10-digit Indian mobile number.")
-            return
-        }
-        val code = Random.nextInt(100000, 999999).toString()
+    // Real Firebase SMS OTP Owner Verification & Team Management
+    fun onOwnerPhoneVerified(verifiedPhoneE164: String) {
+        val digits10 = verifiedPhoneE164.filter { it.isDigit() }.takeLast(10)
         _uiState.update {
             it.copy(
-                ownerOtpSentCode = code,
-                ownerOtpVerified = false,
-                statusToast = "Demo OTP generated: $code (SMS gateway not linked)",
-            )
-        }
-    }
-
-    fun verifyOwnerOtp(enteredOtp: String): Boolean {
-        val expected = _uiState.value.ownerOtpSentCode
-        if (expected != null && enteredOtp.trim() == expected) {
-            _uiState.update {
-                it.copy(
-                    ownerOtpVerified = true,
-                    ownerAuthenticated = true,
-                    statusToast = "Mobile number verified successfully!",
-                )
-            }
-            return true
-        }
-        showToast("Incorrect OTP code. Please check the displayed demo OTP.")
-        return false
-    }
-
-    fun unlockOwnerDemoSession() {
-        _uiState.update {
-            it.copy(
-                ownerAuthenticated = true,
                 ownerOtpVerified = true,
-                statusToast = "Signed in as verified restaurant owner.",
+                ownerAuthenticated = true,
+                ownerVerifiedPhoneE164 = verifiedPhoneE164,
+                statusToast = "Mobile number verified via SMS OTP!",
             )
+        }
+        viewModelScope.launch {
+            repository.updateOwnerPhoneVerified(digits10).onFailure { e ->
+                showToast(e.message ?: "Verified locally, but failed to save phone to cloud.")
+            }
+        }
+    }
+
+    fun generateStaffInvite(role: UserRole) {
+        val repo = teamRepository ?: return
+        val name = dataState.value.config?.restaurantName ?: "ThaliDesk Restaurant"
+        viewModelScope.launch {
+            repo.generateInvite(role, name)
+                .onSuccess { code ->
+                    _uiState.update {
+                        it.copy(
+                            banner = BannerMessage(
+                                title = "${role.label} Invite Code Ready",
+                                body = "Share code $code so your ${role.label.lowercase()} can sign in with their own Google account.",
+                                ownerOnly = true,
+                            )
+                        )
+                    }
+                }
+                .onFailure { e -> showAlertBanner("Invite Failed", e.message ?: "Unable to create invite code.") }
+        }
+    }
+
+    fun toggleInviteActive(code: String, active: Boolean) {
+        val repo = teamRepository ?: return
+        viewModelScope.launch {
+            repo.setInviteActive(code, active)
+                .onSuccess { showToast(if (active) "Invite $code enabled." else "Invite $code paused.") }
+                .onFailure { e -> showToast(e.message ?: "Could not update invite.") }
+        }
+    }
+
+    fun deleteInvite(code: String) {
+        val repo = teamRepository ?: return
+        viewModelScope.launch {
+            repo.deleteInvite(code)
+                .onSuccess { showToast("Invite $code deleted.") }
+                .onFailure { e -> showToast(e.message ?: "Could not delete invite.") }
+        }
+    }
+
+    fun toggleMemberActive(memberUid: String, active: Boolean) {
+        val repo = teamRepository ?: return
+        viewModelScope.launch {
+            repo.setMemberActive(ownerUid, memberUid, active)
+                .onSuccess { showToast(if (active) "Staff access restored." else "Staff access paused.") }
+                .onFailure { e -> showToast(e.message ?: "Could not update member.") }
+        }
+    }
+
+    fun removeMember(memberUid: String) {
+        val repo = teamRepository ?: return
+        viewModelScope.launch {
+            repo.removeMember(ownerUid, memberUid)
+                .onSuccess { showToast("Member removed from restaurant.") }
+                .onFailure { e -> showToast(e.message ?: "Could not remove member.") }
         }
     }
 
@@ -645,9 +723,30 @@ class AnnaViewModel(
     }
 
     // Owner-only Subscription Management (strictly isolated to OWNER role)
-    fun ownerSubscribeOrRenew(plan: SubscriptionPlan, paymentRef: String, autoRenew: Boolean) {
+    fun onPlaySubscriptionVerified(sub: ActivePlaySubscription) {
+        val currentConfig = dataState.value.config
+        if (currentConfig != null && currentConfig.lastSubscriptionRef == sub.orderId) {
+            if (currentConfig.subscriptionAutoRenew != sub.isAutoRenewing) {
+                ownerToggleAutoRenew(sub.isAutoRenewing)
+            }
+            return
+        }
+        ownerSubscribeOrRenew(
+            plan = sub.plan,
+            paymentRef = sub.orderId,
+            autoRenew = sub.isAutoRenewing,
+            purchaseTimeMillis = sub.purchaseTimeMillis,
+        )
+    }
+
+    fun ownerSubscribeOrRenew(
+        plan: SubscriptionPlan,
+        paymentRef: String,
+        autoRenew: Boolean,
+        purchaseTimeMillis: Long? = null,
+    ) {
         viewModelScope.launch {
-            repository.ownerSubscribeOrRenew(plan, paymentRef, autoRenew).onSuccess { alert ->
+            repository.ownerSubscribeOrRenew(plan, paymentRef, autoRenew, purchaseTimeMillis).onSuccess { alert ->
                 val posted = if (_uiState.value.currentRole == UserRole.OWNER) {
                     NotificationHelper.showOwnerSubscriptionAlert(
                         context = appContext,
@@ -661,14 +760,14 @@ class AnnaViewModel(
                         requestNotificationPermissionTrigger = if (!posted) it.requestNotificationPermissionTrigger + 1 else it.requestNotificationPermissionTrigger,
                         banner = BannerMessage(
                             title = alert.title,
-                            body = "Owner-only confirmation: ${plan.title} active for ${plan.durationDays} days.",
+                            body = "Owner-only confirmation: ${plan.title} active via Google Play.",
                             isAlert = false,
                             ownerOnly = true,
                         ),
                     )
                 }
             }.onFailure { e ->
-                showAlertBanner("Subscription Update Failed", e.message ?: "Unable to update plan.")
+                showAlertBanner("Subscription Sync Failed", e.message ?: "Unable to sync Google Play plan.")
             }
         }
     }

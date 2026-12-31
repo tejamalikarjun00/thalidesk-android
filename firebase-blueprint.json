@@ -30,8 +30,8 @@
         "subscriptionExpiryMillis": { "type": "integer" },
         "subscriptionAutoRenew": { "type": "boolean" },
         "lastSubscriptionRef": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "userId", "ownerName", "ownerMobile", "otpVerified", "restaurantName",
@@ -42,6 +42,52 @@
         "subscriptionStartMillis", "subscriptionExpiryMillis", "subscriptionAutoRenew",
         "lastSubscriptionRef", "createdAt", "updatedAt"
       ]
+    },
+    "RestaurantInvite": {
+      "title": "RestaurantInvite",
+      "description": "Owner-issued invite code allowing staff or customers to join a restaurant workspace with their own Google account.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string" },
+        "restaurantName": { "type": "string" },
+        "role": { "type": "string", "enum": ["CHEF", "BILLER", "CUSTOMER"] },
+        "createdBy": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["restaurantId", "restaurantName", "role", "createdBy", "active", "createdAt", "updatedAt"]
+    },
+    "RestaurantMember": {
+      "title": "RestaurantMember",
+      "description": "Authorized staff or customer linked to a restaurant workspace.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "restaurantId": { "type": "string" },
+        "role": { "type": "string", "enum": ["CHEF", "BILLER", "CUSTOMER"] },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "inviteCode": { "type": "string" },
+        "active": { "type": "boolean" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "restaurantId", "role", "displayName", "email", "inviteCode", "active", "joinedAt", "updatedAt"]
+    },
+    "UserWorkspaceProfile": {
+      "title": "UserWorkspaceProfile",
+      "description": "Tracks the active shared restaurant workspace for a signed-in Google account.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "activeRestaurantId": { "type": "string" },
+        "activeRole": { "type": "string", "enum": ["OWNER", "CHEF", "BILLER", "CUSTOMER"] },
+        "activeRestaurantName": { "type": "string" },
+        "inviteCodeUsed": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "activeRestaurantId", "activeRole", "activeRestaurantName", "inviteCodeUsed", "updatedAt"]
     },
     "MenuItem": {
       "title": "MenuItem",
@@ -60,8 +106,8 @@
         "ratingSum": { "type": "number" },
         "ratingCount": { "type": "integer" },
         "available": { "type": "boolean" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "userId", "name", "description", "category", "priceRupees", "veg",
@@ -95,8 +141,8 @@
         "billerNote": { "type": "string" },
         "chefAlertAcknowledged": { "type": "boolean" },
         "rated": { "type": "boolean" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "userId", "orderCode", "tableNumber", "customerName", "itemsSummary",
@@ -118,7 +164,7 @@
         "tableNumber": { "type": "integer" },
         "stars": { "type": "integer" },
         "comment": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." }
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "orderId", "menuItemId", "dishName", "tableNumber", "stars", "comment", "createdAt"]
     },
@@ -134,7 +180,7 @@
         "title": { "type": "string" },
         "message": { "type": "string" },
         "readFlag": { "type": "boolean" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." }
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "orderId", "orderCode", "tableNumber", "title", "message", "readFlag", "createdAt"]
     },
@@ -149,7 +195,7 @@
         "itemName": { "type": "string" },
         "priceRupees": { "type": "number" },
         "ownerName": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." }
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "monthKey", "actionType", "itemName", "priceRupees", "ownerName", "createdAt"]
     },
@@ -163,7 +209,7 @@
         "message": { "type": "string" },
         "severity": { "type": "string", "enum": ["INFO", "WARNING", "EXPIRED"] },
         "readFlag": { "type": "boolean" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." }
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "title", "message", "severity", "readFlag", "createdAt"]
     },
@@ -181,7 +227,7 @@
         "referenceId": { "type": "string" },
         "ownerName": { "type": "string" },
         "periodEndMillis": { "type": "integer" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Write with FieldValue.serverTimestamp()." }
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "userId", "planName", "durationDays", "amountRupees", "gstRupees",
@@ -190,9 +236,21 @@
     }
   },
   "firestore": {
+    "/restaurantInvites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/RestaurantInvite" },
+      "description": "Lookup-by-code invite documents created by restaurant owners for staff and customers."
+    },
+    "/userProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceProfile" },
+      "description": "Stores each signed-in user's active restaurant workspace pointer."
+    },
+    "/users/{userId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/RestaurantMember" },
+      "description": "Authorized staff and customer members belonging to a restaurant workspace."
+    },
     "/users/{userId}/config/{configId}": {
       "schema": { "$ref": "#/entities/RestaurantConfig" },
-      "description": "Single restaurant configuration document (main) per signed-in workspace."
+      "description": "Single restaurant configuration document (main) per restaurant workspace."
     },
     "/users/{userId}/menuItems/{itemId}": {
       "schema": { "$ref": "#/entities/MenuItem" },

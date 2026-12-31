@@ -51,6 +51,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -181,7 +182,7 @@ fun CustomerScreen(
                         shadowElevation = 8.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { showCheckout = true }
+                            .clickable(enabled = !uiState.isSubmittingOrder) { showCheckout = true }
                             .testTag("customer_checkout_bar"),
                     ) {
                         Row(
@@ -203,7 +204,7 @@ fun CustomerScreen(
                                         color = Color.White,
                                     )
                                     Text(
-                                        text = "Plus ${gstRate}% GST · Tap to pay UPI / Apple Pay",
+                                        text = if (uiState.isSubmittingOrder) "Verifying order with Gemini AI..." else "Plus ${gstRate}% GST · Tap to pay UPI",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color(0xFFD7EAE0),
                                     )
@@ -281,6 +282,7 @@ fun CustomerScreen(
                 )
                 1 -> CustomerOrdersTab(
                     orders = snapshot.orders,
+                    isSubmittingOrder = uiState.isSubmittingOrder,
                     onOpenRateScanner = { onOpenScanner(ScannerMode.RATE_FOOD) },
                     onRateOrder = onOpenRatingForOrder,
                     aiNoticeText = uiState.aiNoticeText,
@@ -613,6 +615,7 @@ private fun MenuDishCard(
 @Composable
 private fun CustomerOrdersTab(
     orders: List<OrderEntity>,
+    isSubmittingOrder: Boolean,
     onOpenRateScanner: () -> Unit,
     onRateOrder: (OrderEntity) -> Unit,
     aiNoticeText: String,
@@ -637,6 +640,28 @@ private fun CustomerOrdersTab(
                     Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Scan to Rate")
+                }
+            }
+        }
+
+        if (isSubmittingOrder) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth().testTag("order_submitting_card"),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Verifying payment & checking fraud risk with Gemini AI...",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
                 }
             }
         }

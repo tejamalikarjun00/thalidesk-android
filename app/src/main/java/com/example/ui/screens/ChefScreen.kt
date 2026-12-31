@@ -44,6 +44,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -533,6 +534,7 @@ private fun ChefReadyMessageDialog(
     var message by remember {
         mutableStateOf("Your order ${order.orderCode} is fresh and ready for Table ${order.tableNumber}!")
     }
+    var isDrafting by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         // Pre-populate nicely without overwriting if edited
@@ -587,14 +589,33 @@ private fun ChefReadyMessageDialog(
 
                 OutlinedButton(
                     onClick = {
+                        if (isDrafting) return@OutlinedButton
+                        isDrafting = true
                         scope.launch {
-                            message = onDraftAiMessage()
+                            try {
+                                val drafted = onDraftAiMessage()
+                                if (drafted.isNotBlank()) {
+                                    message = drafted
+                                }
+                            } finally {
+                                isDrafting = false
+                            }
                         }
                     },
+                    enabled = !isDrafting,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("chef_draft_ai_button"),
                 ) {
-                    Text("Use Sample Chef Template")
+                    if (isDrafting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Drafting with Gemini AI...")
+                    } else {
+                        Text("Draft Ready Note with Gemini AI")
+                    }
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {

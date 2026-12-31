@@ -18,6 +18,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidInviteCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 16 && code.matches('^[A-Z0-9]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -36,6 +40,69 @@ service cloud.firestore {
 
     function isValidPastOrNowTimestamp(v) {
       return v is timestamp && v <= request.time;
+    }
+
+    // Shared restaurant membership helpers
+    function memberPath(ownerId) {
+      return /databases/$(database)/documents/users/$(ownerId)/members/$(request.auth.uid);
+    }
+
+    function isActiveMember(ownerId) {
+      return isSignedIn() &&
+             exists(memberPath(ownerId)) &&
+             get(memberPath(ownerId)).data.active == true &&
+             get(memberPath(ownerId)).data.restaurantId == ownerId;
+    }
+
+    function memberRole(ownerId) {
+      return get(memberPath(ownerId)).data.role;
+    }
+
+    function isAnyRestaurantMember(ownerId) {
+      return isOwner(ownerId) || isActiveMember(ownerId);
+    }
+
+    function isStaffOrOwner(ownerId) {
+      return isOwner(ownerId) || (isActiveMember(ownerId) && memberRole(ownerId) in ['CHEF', 'BILLER']);
+    }
+
+    function isChefOrOwner(ownerId) {
+      return isOwner(ownerId) || (isActiveMember(ownerId) && memberRole(ownerId) == 'CHEF');
+    }
+
+    function isBillerOrOwner(ownerId) {
+      return isOwner(ownerId) || (isActiveMember(ownerId) && memberRole(ownerId) == 'BILLER');
+    }
+
+    function isValidInvite(data) {
+      return isNonEmptyStr(data.restaurantId, 128) &&
+             isNonEmptyStr(data.restaurantName, 160) &&
+             data.role in ['CHEF', 'BILLER', 'CUSTOMER'] &&
+             data.createdBy == data.restaurantId &&
+             data.active is bool &&
+             isValidPastOrNowTimestamp(data.createdAt) &&
+             isValidPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidMember(data, ownerId, memberUid) {
+      return data.userId == memberUid &&
+             data.restaurantId == ownerId &&
+             data.role in ['CHEF', 'BILLER', 'CUSTOMER'] &&
+             isNonEmptyStr(data.displayName, 120) &&
+             isStr(data.email, 200) &&
+             isValidInviteCode(data.inviteCode) &&
+             data.active is bool &&
+             isValidPastOrNowTimestamp(data.joinedAt) &&
+             isValidPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.userId == uid &&
+             isNonEmptyStr(data.activeRestaurantId, 128) &&
+             data.activeRole in ['OWNER', 'CHEF', 'BILLER', 'CUSTOMER'] &&
+             isStr(data.activeRestaurantName, 160) &&
+             isStr(data.inviteCodeUsed, 16) &&
+             isValidPastOrNowTimestamp(data.updatedAt);
     }
 
     function isValidRestaurantConfig(data, userId) {
@@ -95,7 +162,7 @@ service cloud.firestore {
              data.subtotal is number && data.subtotal >= 0 &&
              data.gstAmount is number && data.gstAmount >= 0 &&
              data.totalAmount is number && data.totalAmount >= 0 &&
-             data.paymentMethod in ['UPI', 'GPAY_UPI', 'PHONEPE_UPI', 'APPLE_PAY_PASS'] &&
+             data.paymentMethod in ['UPI', 'GPAY_UPI', 'PHONEPE_UPI', 'PAYTM_UPI', 'APPLE_PAY_PASS'] &&
              isStr(data.utrReference, 64) &&
              data.claimedAmount is number && data.claimedAmount >= 0 &&
              data.paymentStatus in ['PENDING_VERIFICATION', 'VERIFIED', 'REJECTED_FAKE'] &&
@@ -165,10 +232,72 @@ service cloud.firestore {
              isValidPastOrNowTimestamp(data.createdAt);
     }
 
+    // Lookup-by-exact-code invite registry (never listable publicly)
+    match /restaurantInvites/{inviteCode} {
+      allow get: if isSignedIn() && isValidInviteCode(inviteCode);
+      allow list: if isSignedIn() && resource.data.restaurantId == request.auth.uid;
+      allow create: if isSignedIn() && isValidInviteCode(inviteCode) &&
+                       incoming().restaurantId == request.auth.uid &&
+                       incoming().createdBy == request.auth.uid &&
+                       incoming().keys().hasAll(['restaurantId', 'restaurantName', 'role', 'createdBy', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['restaurantId', 'restaurantName', 'role', 'createdBy', 'active', 'createdAt', 'updatedAt']) &&
+                       isValidInvite(incoming());
+      allow update: if isSignedIn() && isValidInviteCode(inviteCode) &&
+                       existing().restaurantId == request.auth.uid &&
+                       incoming().restaurantId == existing().restaurantId &&
+                       incoming().createdBy == existing().createdBy &&
+                       incoming().role == existing().role &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['active', 'restaurantName', 'updatedAt']) &&
+                       isValidInvite(incoming());
+      allow delete: if isSignedIn() && existing().restaurantId == request.auth.uid;
+    }
+
+    // Per-user active restaurant pointer (strictly private to each Google account)
+    match /userProfiles/{uid} {
+      allow get: if isOwner(uid);
+      allow list: if false;
+      allow create: if isOwner(uid) &&
+                       incoming().keys().hasAll(['userId', 'activeRestaurantId', 'activeRole', 'activeRestaurantName', 'inviteCodeUsed', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'activeRestaurantId', 'activeRole', 'activeRestaurantName', 'inviteCodeUsed', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), uid) &&
+                       (incoming().activeRestaurantId == uid ? incoming().activeRole == 'OWNER' : incoming().activeRole != 'OWNER');
+      allow update: if isOwner(uid) &&
+                       incoming().userId == existing().userId &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['activeRestaurantId', 'activeRole', 'activeRestaurantName', 'inviteCodeUsed', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), uid) &&
+                       (incoming().activeRestaurantId == uid ? incoming().activeRole == 'OWNER' : incoming().activeRole != 'OWNER');
+      allow delete: if false;
+    }
+
     match /users/{userId} {
-      match /config/{configId} {
-        allow get: if isOwner(userId) && isValidId(configId);
+      // Authorized staff & customers linked to this restaurant workspace
+      match /members/{memberUid} {
+        allow get: if (isOwner(userId) || isOwner(memberUid)) && isValidId(memberUid);
         allow list: if isOwner(userId);
+        // Self-claim strictly via an active matching invite code (never OWNER)
+        allow create: if isOwner(memberUid) && isValidId(memberUid) && memberUid != userId &&
+                         incoming().keys().hasAll(['userId', 'restaurantId', 'role', 'displayName', 'email', 'inviteCode', 'active', 'joinedAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'restaurantId', 'role', 'displayName', 'email', 'inviteCode', 'active', 'joinedAt', 'updatedAt']) &&
+                         isValidMember(incoming(), userId, memberUid) &&
+                         incoming().active == true &&
+                         exists(/databases/$(database)/documents/restaurantInvites/$(incoming().inviteCode)) &&
+                         get(/databases/$(database)/documents/restaurantInvites/$(incoming().inviteCode)).data.active == true &&
+                         get(/databases/$(database)/documents/restaurantInvites/$(incoming().inviteCode)).data.restaurantId == userId &&
+                         get(/databases/$(database)/documents/restaurantInvites/$(incoming().inviteCode)).data.role == incoming().role;
+        allow update: if isOwner(userId) && isValidId(memberUid) &&
+                         incoming().userId == existing().userId &&
+                         incoming().restaurantId == existing().restaurantId &&
+                         incoming().joinedAt == existing().joinedAt &&
+                         incoming().inviteCode == existing().inviteCode &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['active', 'role', 'updatedAt']) &&
+                         isValidMember(incoming(), userId, memberUid);
+        allow delete: if (isOwner(userId) || isOwner(memberUid)) && isValidId(memberUid);
+      }
+
+      match /config/{configId} {
+        allow get: if isAnyRestaurantMember(userId) && isValidId(configId);
+        allow list: if isAnyRestaurantMember(userId);
         allow create: if isOwner(userId) && isValidId(configId) &&
                          incoming().keys().hasAll([
                            'userId', 'ownerName', 'ownerMobile', 'otpVerified', 'restaurantName',
@@ -206,8 +335,8 @@ service cloud.firestore {
       }
 
       match /menuItems/{itemId} {
-        allow get: if isOwner(userId) && isValidId(itemId);
-        allow list: if isOwner(userId);
+        allow get: if isAnyRestaurantMember(userId) && isValidId(itemId);
+        allow list: if isAnyRestaurantMember(userId);
         allow create: if isOwner(userId) && isValidId(itemId) &&
                          incoming().keys().hasAll([
                            'userId', 'name', 'description', 'category', 'priceRupees', 'veg',
@@ -220,22 +349,27 @@ service cloud.firestore {
                            'available', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidMenuItem(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(itemId) &&
+        allow update: if isValidId(itemId) &&
                          isValidMenuItem(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly([
-                           'name', 'description', 'category', 'priceRupees', 'veg',
-                           'imageKey', 'spiceLevel', 'prepMinutes', 'ratingSum', 'ratingCount',
-                           'available', 'updatedAt'
-                         ]);
+                         (
+                           (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'description', 'category', 'priceRupees', 'veg',
+                             'imageKey', 'spiceLevel', 'prepMinutes', 'ratingSum', 'ratingCount',
+                             'available', 'updatedAt'
+                           ])) ||
+                           (isAnyRestaurantMember(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+                             'ratingSum', 'ratingCount', 'updatedAt'
+                           ]))
+                         );
         allow delete: if isOwner(userId) && isValidId(itemId);
       }
 
       match /orders/{orderId} {
-        allow get: if isOwner(userId) && isValidId(orderId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(orderId) &&
+        allow get: if isAnyRestaurantMember(userId) && isValidId(orderId);
+        allow list: if isAnyRestaurantMember(userId);
+        allow create: if isAnyRestaurantMember(userId) && isValidId(orderId) &&
                          incoming().keys().hasAll([
                            'userId', 'orderCode', 'tableNumber', 'customerName', 'itemsSummary',
                            'itemsEncoded', 'subtotal', 'gstAmount', 'totalAmount', 'paymentMethod',
@@ -250,23 +384,38 @@ service cloud.firestore {
                            'fraudRiskScore', 'fraudFlags', 'aiAnalysisSummary', 'chefMessage',
                            'billerNote', 'chefAlertAcknowledged', 'rated', 'createdAt', 'updatedAt'
                          ]) &&
-                         isValidOrder(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(orderId) &&
+                         isValidOrder(incoming(), userId) &&
+                         (isBillerOrOwner(userId) || (
+                           incoming().paymentStatus == 'PENDING_VERIFICATION' &&
+                           incoming().orderStatus == 'AWAITING_BILLER'
+                         ));
+        allow update: if isValidId(orderId) &&
                          isValidOrder(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly([
-                           'paymentStatus', 'orderStatus', 'fraudRiskScore', 'fraudFlags',
-                           'aiAnalysisSummary', 'chefMessage', 'billerNote',
-                           'chefAlertAcknowledged', 'rated', 'updatedAt'
-                         ]);
+                         (
+                           // Biller or Owner: payment verification & rejection
+                           (isBillerOrOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+                             'paymentStatus', 'orderStatus', 'fraudRiskScore', 'fraudFlags',
+                             'aiAnalysisSummary', 'chefMessage', 'billerNote',
+                             'chefAlertAcknowledged', 'rated', 'updatedAt'
+                           ])) ||
+                           // Chef: kitchen workflow only (cannot alter paymentStatus or billerNote)
+                           (isChefOrOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+                             'orderStatus', 'chefMessage', 'chefAlertAcknowledged', 'updatedAt'
+                           ])) ||
+                           // Any member (Customer): mark rated after review only
+                           (isAnyRestaurantMember(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+                             'rated', 'updatedAt'
+                           ]))
+                         );
         allow delete: if false;
       }
 
       match /ratings/{ratingId} {
-        allow get: if isOwner(userId) && isValidId(ratingId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(ratingId) &&
+        allow get: if isAnyRestaurantMember(userId) && isValidId(ratingId);
+        allow list: if isAnyRestaurantMember(userId);
+        allow create: if isAnyRestaurantMember(userId) && isValidId(ratingId) &&
                          incoming().keys().hasAll(['userId', 'orderId', 'menuItemId', 'dishName', 'tableNumber', 'stars', 'comment', 'createdAt']) &&
                          incoming().keys().hasOnly(['userId', 'orderId', 'menuItemId', 'dishName', 'tableNumber', 'stars', 'comment', 'createdAt']) &&
                          isValidDishRating(incoming(), userId);
@@ -274,13 +423,13 @@ service cloud.firestore {
       }
 
       match /notifications/{notifId} {
-        allow get: if isOwner(userId) && isValidId(notifId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(notifId) &&
+        allow get: if isAnyRestaurantMember(userId) && isValidId(notifId);
+        allow list: if isAnyRestaurantMember(userId);
+        allow create: if isStaffOrOwner(userId) && isValidId(notifId) &&
                          incoming().keys().hasAll(['userId', 'orderId', 'orderCode', 'tableNumber', 'title', 'message', 'readFlag', 'createdAt']) &&
                          incoming().keys().hasOnly(['userId', 'orderId', 'orderCode', 'tableNumber', 'title', 'message', 'readFlag', 'createdAt']) &&
                          isValidNotification(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(notifId) &&
+        allow update: if isAnyRestaurantMember(userId) && isValidId(notifId) &&
                          isValidNotification(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
@@ -288,6 +437,7 @@ service cloud.firestore {
         allow delete: if false;
       }
 
+      // Strictly Owner-only collections (hidden from Chef, Biller, and Customer)
       match /menuLogs/{logId} {
         allow get: if isOwner(userId) && isValidId(logId);
         allow list: if isOwner(userId);

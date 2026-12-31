@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -42,6 +43,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -75,8 +77,11 @@ import com.example.ui.theme.VerifiedEmerald
 fun RoleHubScreen(
     snapshot: AnnaDashboardSnapshot,
     aiNoticeText: String,
+    lockedStaffRole: UserRole? = null,
     onSelectRole: (UserRole) -> Unit,
     onOpenScanner: (ScannerMode) -> Unit,
+    onOpenJoinRestaurant: () -> Unit = {},
+    onLeaveRestaurant: () -> Unit = {},
     onSignOut: () -> Unit = {},
 ) {
     val config = snapshot.config
@@ -290,21 +295,71 @@ fun RoleHubScreen(
                     }
                 }
 
+                // Shared Workspace Join / Leave Bar
+                if (lockedStaffRole == null) {
+                    OutlinedButton(
+                        onClick = onOpenJoinRestaurant,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("hub_join_restaurant_button"),
+                    ) {
+                        Icon(Icons.Default.GroupAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Join a Restaurant (Staff / Customer Code)")
+                    }
+                } else {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, CardamomDeep.copy(alpha = 0.25f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Joined as ${lockedStaffRole.label}",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = CardamomDeep,
+                                )
+                                Text(
+                                    text = "Connected with your own Google account.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = CardamomDeep,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onLeaveRestaurant,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("hub_leave_restaurant_button"),
+                            ) {
+                                Text("Leave")
+                            }
+                        }
+                    }
+                }
+
                 // Role Header
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "Choose Workspace Role",
+                        text = if (lockedStaffRole == null) "Choose Workspace Role" else "Your Assigned Workspace",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
                     Text(
-                        text = "Strictly 4 authorized members only — Customer, Chef, Biller & Owner.",
+                        text = if (lockedStaffRole == null) {
+                            "Owner mode: manage all roles or invite Chef, Biller & Customers with their own Google accounts."
+                        } else {
+                            "Your access is restricted to ${lockedStaffRole.label} by the restaurant owner."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
-                // 2x2 Role Grid (adaptive to wider screens)
+                // 2x2 Role Grid (or locked single role card for joined staff/customers)
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                     val isWide = maxWidth >= 520.dp
                     val roleCards: List<@Composable (Modifier) -> Unit> = listOf(
@@ -370,7 +425,15 @@ fun RoleHubScreen(
                         },
                     )
 
-                    if (isWide) {
+                    if (lockedStaffRole != null) {
+                        val idx = when (lockedStaffRole) {
+                            UserRole.CUSTOMER -> 0
+                            UserRole.CHEF -> 1
+                            UserRole.BILLER -> 2
+                            UserRole.OWNER -> 3
+                        }
+                        roleCards[idx](Modifier.fillMaxWidth())
+                    } else if (isWide) {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             roleCards.forEach { card -> card(Modifier.weight(1f)) }
                         }
