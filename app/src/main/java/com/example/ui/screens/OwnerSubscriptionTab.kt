@@ -61,6 +61,7 @@ import com.example.data.model.SubscriptionPlan
 import com.example.data.model.SubscriptionStatus
 import com.example.data.util.SecurityValidators
 import com.example.ui.AnnaDashboardSnapshot
+import com.example.ui.components.LegalLinksRow
 import com.example.ui.theme.AlertContainer
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.BrassGold
@@ -470,6 +471,8 @@ fun OwnerSubscriptionTab(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                LegalLinksRow(linkColor = CardamomDeep)
             }
         }
 

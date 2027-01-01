@@ -65,6 +65,7 @@ import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.ui.components.BrandRasterImage
+import com.example.ui.components.LegalLinksRow
 import com.example.ui.theme.BrassGold
 import com.example.ui.theme.CardamomDeep
 import com.example.ui.theme.SaffronPrimary
@@ -329,6 +330,8 @@ fun AuthScreen() {
                             )
                         }
                     }
+
+                    LegalLinksRow(linkColor = CardamomDeep)
                 }
             }
         }
