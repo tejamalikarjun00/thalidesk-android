@@ -37,18 +37,47 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Ensure debug keystore exists on CI runner
+      - name: Restore debug keystore from secret or file
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
+            if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > debug.keystore
+              echo "Restored debug.keystore from DEBUG_KEYSTORE_BASE64 secret."
+            elif [ -f debug.keystore.base64 ]; then
               base64 -d debug.keystore.base64 > debug.keystore
+              echo "Restored debug.keystore from debug.keystore.base64."
             else
+              echo "::warning::DEBUG_KEYSTORE_BASE64 secret not set — generating a temporary debug keystore (Google Sign-In and Phone Auth require matching SHA-1 in Firebase)."
               keytool -genkeypair -v -keystore debug.keystore \
                 -storepass android -alias androiddebugkey -keypass android \
                 -keyalg RSA -keysize 2048 -validity 10000 \
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
+
+      - name: Restore app/google-services.json from secret
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -f app/google-services.json ]; then
+            if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+              echo "::error::Missing GOOGLE_SERVICES_JSON secret. Add app/google-services.json contents under GitHub repo Settings -> Secrets and variables -> Actions -> GOOGLE_SERVICES_JSON."
+              exit 1
+            fi
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON secret."
+          fi
+
+      - name: Read signing SHA-1 fingerprint
+        id: sha1
+        run: |
+          FP=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android | grep -m1 "SHA1:" | sed 's/.*SHA1:[[:space:]]*//')
+          echo "value=$FP" >> "$GITHUB_OUTPUT"
+          echo "### APK Signing SHA-1" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$FP\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Signing SHA-1: $FP"
 
       - name: Build Debug APK
         run: |
@@ -72,6 +101,10 @@ jobs:
         with:
           tag_name: latest
           name: ThaliDesk (Latest Android APK)
-          body: Tap app-debug.apk below on your Android phone to download and install directly (no unzip needed).
+          body: |
+            Tap app-debug.apk below on your Android phone to download and install directly (no unzip needed).
+
+            Signing SHA-1 (add to Firebase Project Settings -> Your apps if Google Sign-In or SMS OTP asks):
+            `${{ steps.sha1.outputs.value }}`
           files: app/build/outputs/apk/debug/*.apk
           make_latest: "true"
