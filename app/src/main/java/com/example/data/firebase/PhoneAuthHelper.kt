@@ -135,8 +135,17 @@ object PhoneAuthHelper {
         }
         if (e is FirebaseAuthException) {
             return when (e.errorCode) {
-                "ERROR_OPERATION_NOT_ALLOWED" ->
-                    "Phone SMS sign-in is not enabled yet. Enable Authentication → Sign-in method → Phone in Firebase Console."
+                "ERROR_OPERATION_NOT_ALLOWED" -> {
+                    val raw = e.message.orEmpty()
+                    when {
+                        raw.contains("region", ignoreCase = true) ->
+                            "SMS is blocked for India (+91) in Firebase. Go to Authentication → Settings → SMS region policy and Allow India."
+                        raw.contains("BILLING", ignoreCase = true) ->
+                            "Live SMS requires Firebase Blaze billing or a saved test phone number under Authentication → Sign-in method → Phone → Phone numbers for testing."
+                        else ->
+                            "Phone SMS blocked by Firebase: ${raw.ifBlank { "Check Phone sign-in & SMS region policy (Allow India +91) in Firebase Console." }}"
+                    }
+                }
                 "ERROR_INVALID_PHONE_NUMBER" ->
                     "Enter a valid 10-digit Indian mobile number."
                 "ERROR_INVALID_VERIFICATION_CODE" ->

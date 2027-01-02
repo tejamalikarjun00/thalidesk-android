@@ -374,7 +374,7 @@ private fun OwnerSmsOtpLoginCard(
                         Icon(
                             Icons.Default.Security,
                             contentDescription = null,
-                            tint = CardamomDeep,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(12.dp).size(26.dp),
                         )
                     }
@@ -434,7 +434,10 @@ private fun OwnerSmsOtpLoginCard(
                             onClick = { triggerSendSms(isResend = false) },
                             enabled = !isSending && !isVerifying,
                             shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = CardamomDeep),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SaffronPrimary,
+                                contentColor = Color.White,
+                            ),
                             modifier = Modifier.fillMaxWidth().height(50.dp).testTag("owner_send_otp_button"),
                         ) {
                             if (isSending) {
@@ -484,7 +487,10 @@ private fun OwnerSmsOtpLoginCard(
                             },
                             enabled = !isVerifying && !isSending,
                             shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = VerifiedEmerald),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = VerifiedEmerald,
+                                contentColor = Color.White,
+                            ),
                             modifier = Modifier.fillMaxWidth().height(50.dp).testTag("owner_verify_otp_button"),
                         ) {
                             if (isVerifying) {
@@ -517,7 +523,7 @@ private fun OwnerSmsOtpLoginCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
-                    LegalLinksRow(linkColor = CardamomDeep)
+                    LegalLinksRow(linkColor = MaterialTheme.colorScheme.primary)
                 }
             }
         }
@@ -620,12 +626,18 @@ private fun OwnerSetupFormTab(
                         minLines = 2,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    val parsedTables = totalTables.toIntOrNull()
+                    val tablesValid = parsedTables != null && parsedTables in 1..100
                     OutlinedTextField(
                         value = totalTables,
                         onValueChange = { totalTables = it.filter { c -> c.isDigit() }.take(3) },
                         label = { Text("Number of Tables (QR Codes)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        isError = totalTables.isNotBlank() && !tablesValid,
+                        supportingText = {
+                            Text(if (tablesValid) "Supports 1–100 tables" else "Enter a number from 1 to 100")
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -771,7 +783,8 @@ private fun OwnerTableQrKitTab(
     restaurantName: String,
     totalTables: Int,
 ) {
-    val tables = remember(totalTables) { (1..totalTables.coerceIn(1, 24)).toList() }
+    val safeTotalTables = totalTables.coerceIn(1, 100)
+    val tables = remember(safeTotalTables) { (1..safeTotalTables).toList() }
     Column(
         modifier = Modifier
             .widthIn(max = 600.dp)
@@ -779,7 +792,7 @@ private fun OwnerTableQrKitTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Table QR Kit ($totalTables Tables)", style = MaterialTheme.typography.headlineSmall)
+        Text("Table QR Kit ($safeTotalTables Tables)", style = MaterialTheme.typography.headlineSmall)
         Text(
             "Customers scan the same table QR to place orders, pay securely, and rate their meal.",
             style = MaterialTheme.typography.bodySmall,

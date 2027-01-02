@@ -472,7 +472,7 @@ fun OwnerSubscriptionTab(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                LegalLinksRow(linkColor = CardamomDeep)
+                LegalLinksRow(linkColor = MaterialTheme.colorScheme.primary)
             }
         }
 

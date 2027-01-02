@@ -1,0 +1,105 @@
+name: Build ThaliDesk Release AAB
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-aab:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Configure Android SDK and accept licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          if [ -d "$SDK_DIR/cmdline-tools/latest/bin" ]; then
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+            "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-37" "build-tools;36.0.0" || true
+          fi
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Restore upload keystore from GitHub secrets
+        env:
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          UPLOAD_STORE_PASSWORD: ${{ secrets.UPLOAD_STORE_PASSWORD }}
+          UPLOAD_KEY_PASSWORD: ${{ secrets.UPLOAD_KEY_PASSWORD }}
+        run: |
+          MISSING=""
+          [ -z "$UPLOAD_KEYSTORE_BASE64" ] && MISSING="$MISSING UPLOAD_KEYSTORE_BASE64"
+          [ -z "$UPLOAD_STORE_PASSWORD" ] && MISSING="$MISSING UPLOAD_STORE_PASSWORD"
+          [ -z "$UPLOAD_KEY_PASSWORD" ] && MISSING="$MISSING UPLOAD_KEY_PASSWORD"
+          if [ -n "$MISSING" ]; then
+            echo "::error::Missing required GitHub Actions secrets:$MISSING. Add them under Settings -> Secrets and variables -> Actions before running this workflow."
+            exit 1
+          fi
+          printf '%s' "$UPLOAD_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$GITHUB_WORKSPACE/my-upload-key.jks"
+          echo "Restored my-upload-key.jks from UPLOAD_KEYSTORE_BASE64 secret."
+
+      - name: Restore app/google-services.json from secret
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -f app/google-services.json ]; then
+            if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+              echo "::error::Missing GOOGLE_SERVICES_JSON secret. Add app/google-services.json contents under Settings -> Secrets and variables -> Actions -> GOOGLE_SERVICES_JSON."
+              exit 1
+            fi
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON secret."
+          fi
+
+      - name: Print public upload key fingerprints (SHA-1 & SHA-256)
+        env:
+          STORE_PASSWORD: ${{ secrets.UPLOAD_STORE_PASSWORD }}
+        run: |
+          OUTPUT=$(keytool -list -v -keystore "$GITHUB_WORKSPACE/my-upload-key.jks" -storepass:env STORE_PASSWORD -alias upload)
+          SHA1=$(printf '%s\n' "$OUTPUT" | grep -m1 "SHA1:" | sed 's/.*SHA1:[[:space:]]*//')
+          SHA256=$(printf '%s\n' "$OUTPUT" | grep -m1 "SHA256:" | sed 's/.*SHA256:[[:space:]]*//')
+          echo "### Release Upload Key Fingerprints" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **SHA-1:** \`$SHA1\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **SHA-256:** \`$SHA256\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Upload Key SHA-1: $SHA1"
+          echo "Upload Key SHA-256: $SHA256"
+
+      - name: Build Signed Release AAB
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.UPLOAD_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.UPLOAD_KEY_PASSWORD }}
+        run: |
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x gradlew
+            ./gradlew :app:bundleRelease --no-daemon -Pandroid.builder.sdkDownload=true
+          else
+            gradle :app:bundleRelease --no-daemon -Pandroid.builder.sdkDownload=true
+          fi
+
+      - name: Upload ThaliDesk Release AAB Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ThaliDesk-Release-AAB
+          path: app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Clean up sensitive signing files
+        if: always()
+        run: |
+          rm -f "$GITHUB_WORKSPACE/my-upload-key.jks" "$GITHUB_WORKSPACE/app/google-services.json"

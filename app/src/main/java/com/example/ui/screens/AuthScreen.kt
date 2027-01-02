@@ -331,7 +331,7 @@ fun AuthScreen() {
                         }
                     }
 
-                    LegalLinksRow(linkColor = CardamomDeep)
+                    LegalLinksRow(linkColor = MaterialTheme.colorScheme.primary)
                 }
             }
         }
